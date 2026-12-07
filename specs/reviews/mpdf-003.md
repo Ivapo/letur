@@ -2,6 +2,64 @@
 
 Append-only. One heading per round, newest first.
 
+### Round 58 — Phase 33 only — 2026-12-07 — the same reviewer, resumed — **READY (converged)**
+
+Zero blocking. The round-57 blocker was resolved and the reviewer read the file rather than
+the changelog: the 700 ms claim is gone, the scope records the measurement (up, down, down and
+three `Cmd+Z` at no pause, 700 ms and 2500 ms: Chromium unwinds one at a time, WebKit's first
+undo reverts all three) and claims only that **a single move is one undo step in both engines**,
+which is all clause 34 asserts. Numbers re-checked against the tree: 34 clauses and 39
+mutations today, so 35 and 42 after; the commit plan says clause 34. `move-default` fails
+items 1, 4 and 6 through `defaultPrevented` on any host, `move-assigns` fails item 5 alone, and
+`move-edge-unguarded` reads a missing neighbour as empty so it does not trip the error clause.
+
+### Round 57 — Phase 33 only — 2026-12-07 — the same reviewer, resumed — **NOT READY**
+
+The three round-56 blockers were confirmed resolved (clause numbering, the collapsed caret at
+column 0, the WebKit coalescing recorded), and **one new blocker was found, and it was the
+author's**: the author's fold of round 56's undo finding wrote *"with 700 ms between them each
+undoes alone in both"* into the spec and credited it to round 56, which had measured only
+three back-to-back moves and a single settled move. The reviewer ran 700 ms and 2500 ms
+between presses: WebKit's grouping is not time-bounded, and gate item 5 as worded would have
+read as a failure at the window. Accepted: the claim, the per-press settle's rationale and
+the "after a pause" heading were removed, the measurement recorded as taken, and item 5 and
+gate item 5 reworded to a single move. **A lesson about the loop, not the spec**: a fold that
+states a number must carry only what the round measured.
+
+Non-blocking, all accepted: the commit plan's stale "clause 35"; item 5 made its own
+sequence from a fresh assignment, since an undo after the first move of item 2 leaves
+nothing for the next presses; a collapsed caret's column read as `selectionStart` minus its
+line's start, since it covers no text.
+
+### Round 56 — Phase 33 only — 2026-12-07 — fresh reviewer with repo access — **NOT READY**
+
+**Round 0**, answered by the author: the phase produces the observable by the edit path that
+typing already takes. A move reorders the blocks, `edit` is called once and the page is
+recompiled beside the text; the phase draws nothing new and adds no command, and it says so.
+It stands.
+
+Three blocking. **(1) Clause numbering**: the draft appended clause 35 after the error clause
+34, which `checks.mjs`'s comment and `rules/desktop-panes.md` both say stays last, being the
+only clause that sums the errors of the rest; Phase 30 had done it the other way. Accepted:
+the new clause is 34 and the error clause becomes 35. **(2) The touched-lines rule restated
+wrongly**: read literally, a collapsed caret at column 0 *reaches its line only at column 0*
+and the line is left out, where Phase 30's code applies that exception in its multi-line
+branch alone, and column 0 is the commonest caret state. Accepted: the collapsed and
+no-newline case is stated in the phase's own words, and a column-0 case added to the clause.
+**(3) Undo is engine-dependent**: three moves back to back and one `Cmd+Z` reverts all three
+in WebKit and only the last in Chromium. Accepted: item 5 pinned to a single move, the
+coalescing recorded in the scope. (Round 57 corrected the fold of this one.)
+
+Non-blocking, all accepted unless noted: `move-edge-unguarded` may throw and fail the error
+clause (it now reads a missing neighbour as empty); `move-default` reads only the caret on a
+host that applies Mac editing commands (items 1, 4 and 6 read `defaultPrevented` now); the
+Phase 32 `document` listener records `Escape` only, so the clause installs its own; the counts
+named absolutely (35 and 42) and the stale "thirty-eight" in `checks.mjs`'s header noted for
+the build; the phantom piece and empty buffer swallowed; the §6.1 step-1 wording corrected to
+*does not fire*; the guard-string collision with `tab-default` named. **Rejected, by removing
+the promise**: selection direction, specified in the draft and asserted nowhere, is now
+*not promised*.
+
 ### Round 55 — Phase 32 only — 2026-11-05 — fresh reviewer with repo access — **READY (converged)**
 
 **Round 0**, answered by the author: the phase produces no observable and says so. It

@@ -5,7 +5,7 @@ note: >
   A macOS desktop app that shows the PDF while you write: a Tauri window wraps
   the same core crate, watches the document and its images, and re-renders.
 status: accepted
-last_updated: 2026-11-05
+last_updated: 2026-12-07
 
 phases:
   - name: "Phase 1 — the window, and one compile on screen"
@@ -166,6 +166,11 @@ phases:
   - name: "Phase 32 — Escape in the text pane stays in the pane"
     reviewed: 2026-11-05
     shipped: 2026-11-06
+    cut: null
+    by: null
+  - name: "Phase 33 — Option+Up and Option+Down move the line"
+    reviewed: 2026-12-07
+    shipped: null
     cut: null
     by: null
 
@@ -9187,6 +9192,183 @@ fullscreen**, so the claim is checked in two parts, below, and the second is a p
 
 - **Commit plan.** One push, two commits: (1) the `preventDefault`, the assertion and
   `escape-passes`; (2) the rule, the indexes and the `shipped` date.
+
+### Phase 33 — Option+Up and Option+Down move the line
+
+*Produces the observable: **yes, by the path typing already takes**, and the argument is
+made here.* A move is an edit: the buffer changes, `edit` is called once, the page is
+recompiled and the author sees the blocks in their new order beside the text. **The phase
+draws nothing new and adds no command.** What it buys is the one keystroke that reorders a
+list item, a heading or a table row without selecting, cutting and pasting, and the page
+that answers it is the page the author already watches.
+
+Appended 2026-12-07, per §6.1. **Step 0 says decision**: which key, what a selection
+moves, what the edges do, and what is given up. **Step 1 does not fire**: on macOS,
+`Option+Up` and `Option+Down` in a text area natively move the caret to the start or end
+of the paragraph, and this phase takes both away in the pane, but that jump is the
+platform's and no behaviour this app documents. **It is a cost all the same, named here**,
+and the replacement is the common one (VS Code, Sublime and Zed bind the same two
+keys to the same move); `Option+Shift+Up`/`Down` (select to the paragraph edge) and
+`Cmd+Up`/`Down` (the document's start and end) stay native. **Step 2 puts the phase
+here**, because this spec owns the text pane and the `keydown` listener Phase 30 added.
+
+**Asked for in conversation**, 2026-12-07: *"there is a functionality i would like to add to
+the editor which is 'alt+up or down arrow' or 'option+ up or down arrow' in my mac, what it
+does is moves the line up or down"*. Asked about it, the author agreed to the behaviour
+below. **Not asked for, and left out on purpose**: duplicating a line, which VS Code puts on
+`Option+Shift+Up`/`Down`, the keys whose native selection this phase keeps.
+
+- **Scope:**
+
+  **No Rust, no `Status` field, no typedef, no new command.** The change is in the one
+  `keydown` listener on `#text`, and **`noteEdit` stays the only caller of `edit`**.
+
+  **`app/dist/index.html`:**
+  - **When it acts.** `ArrowUp` or `ArrowDown` with `Alt` held and none of `Shift`, `Cmd`
+    or `Ctrl`, and not while `e.isComposing`. Any other combination is not this phase's
+    and falls through as it does now, including `Option+Shift+Arrow`. The branch sits
+    **before** the listener's `Tab` test, and a key that reaches it **clears `escaped`**,
+    as any key but a bare modifier does.
+  - **What is a line.** The text split on `\n`, **except that the empty piece after a
+    final `\n` is not a line**, so the file's trailing newline stays where it is: with
+    `a\nb\n`, `b` is the last line and `Option+Down` on it does nothing. A caret on that
+    empty piece is on no line, and an empty buffer has none: **the key does nothing there
+    and is swallowed**, for the edges' reason below.
+  - **Which lines move**: the touched lines of Phase 30, by the same rule and now one
+    pure function that both branches call. **A collapsed selection, or one holding no
+    newline, touches the one line holding it, wherever in the line it is, column 0
+    included.** **A selection holding a newline touches the lines from the one holding
+    `selectionStart` to the one holding `selectionEnd`, except that a last line it reaches
+    only at column 0 is left out.** (Phase 30's code applies that exception only in its
+    multi-line branch, and the function keeps that shape: the carve-out is not the exception's
+    to widen.) The function and `lineStart`/`lineEnd` are hoisted out of the `Tab` path and
+    take the text as a parameter, since they are closures over `value` there. The block
+    moves past **one** neighbour: up, the line above it; down, the line
+    below. The block and its neighbour swap, and nothing else changes.
+  - **The edges.** `Option+Up` with the block starting at the first line, and `Option+Down`
+    with it ending at the last, **do nothing and are swallowed**: `preventDefault` is called
+    and `noteEdit` is not, as `Shift+Tab` on an unindented line is. Without that the key
+    would run the native paragraph jump at the one place the author is most likely to
+    over-press.
+  - **One key is one undo step, and one `edit`.** The handler selects the span from the
+    start of the upper of the two (block and neighbour) to the end of the lower, **without
+    its newline**, and makes a **single** `insertText` of the two swapped, joined by one
+    `\n`. A neighbour that is the last line of a buffer with no trailing newline therefore
+    needs no special case: no newline is added or removed anywhere. `indenting` is set
+    around the call and `noteEdit` is called once after, for Phase 30's reason. **Successive
+    moves are one undo step in WebKit, whatever the pause between them**: its consecutive
+    `insertText` commands coalesce as typed text does (measured in rounds 56 and 57: up,
+    down, down and three `Cmd+Z` presses, at no pause, 700 ms and 2500 ms. Chromium unwinds
+    them one at a time and WebKit's first undo reverts all three, the other two doing
+    nothing). **A single move is one undo step in both engines**, which is what the claim
+    above means and all the clause asserts. The grouping is the engine's and not a defect
+    this phase is to fix. **The
+    flag keeps its name**: `indenting` now says "a keystroke's own `insertText`", and the
+    comment beside its declaration is what changes.
+  - **The block stays selected where it went.** Each end of the selection moves by the
+    neighbour's length plus one newline, up by that much and down by that much. The
+    selection's direction is not promised. A collapsed caret therefore keeps its column in its
+    line. The caret is the thing the author's eyes follow.
+  - **Its own `execCommand` call, written once and not shared with Tab's.** Phase 30's
+    `tab-assigns` mutation turns *that* call into an assignment; a shared route would make
+    it break this phase's clause as well, and a mutation that fails two clauses isolates
+    neither. The two branches share the pure readings (`lineStart`, `lineEnd` and the
+    touched-lines rule) and not the writer. **Each existing mutation's match-once string is
+    read against the edited file** (`tab-default`'s string is `e.preventDefault()`, a blank line and `const value = text.value`
+    at Tab's indent: **a move branch written with those same lines at that indent would make
+    it match twice and die**, so the move branch does not).
+
+  **`app/harness/`:**
+  - **Clause 34, new, and the error clause becomes 35**, as Phase 30 did when it added 31:
+    that clause *stays last* (its comment in `checks.mjs` and `rules/desktop-panes.md` both
+    say so), being the only one that sums the errors of every clause before it, which a
+    clause placed after it would escape. The new one is *Option+Up and Option+Down move the
+    line, and undo holds.* **It opens its own page** and installs, before the first press, a
+    `document`-level `keydown` listener of its own that records `defaultPrevented` for each
+    `ArrowUp`/`ArrowDown` it sees (clause 31's records `Escape` only and is not reusable).
+    **Each press is preceded by `forget()`**, and **a 600 ms settle follows every assignment
+    of `value`**, which resets Chromium's undo stack, for Phase 30's reason. **No assertion
+    here depends on how two moves group for undo.** Selections are asserted **by the text
+    they cover**, not by offset; **a collapsed caret covers none, so its column is read as
+    `selectionStart` minus the start of its line**, which the handler sets explicitly.
+    1. `aa\nbb\ncc` with the caret at column 1 of `bb`: `Alt+ArrowUp` gives `bb\naa\ncc`,
+       exactly one `edit` call carrying that text, focus still on `#text`, the keydown
+       `defaultPrevented`, and the caret at column 1 of `bb`; `Alt+ArrowDown` gives the
+       original back. **The same with the caret at column 0 of `bb`**, which moves `bb` and
+       not `aa`, since a collapsed caret there is the commonest state a line is in.
+    2. `x\ny\nz\nw` with `y\nz` selected: `Alt+ArrowUp` gives `y\nz\nx\nw`, with `y\nz`
+       still the selected text; `Alt+ArrowDown` twice gives `x\nw\ny\nz`, the second move
+       reaching the last line, which has no trailing newline and gains none.
+    3. A selection from the start of `y` to column 0 of `z` moves `y` alone.
+    4. **The edges**: the caret on the first line and `Alt+ArrowUp`, and on the last and
+       `Alt+ArrowDown`, leave the text unchanged, make **no** `edit` call and report
+       `defaultPrevented`. With `a\nb\n`, `Alt+ArrowDown` on `b` is that same no-op, and the
+       text still ends in its newline.
+    5. **After a fresh assignment of `x\ny\nz\nw` and its settle**, with `y\nz` selected,
+       **one** `Alt+ArrowUp` and then **one** `ControlOrMeta+z` give back `x\ny\nz\nw`. It is
+       its own sequence and not a continuation of 2.
+    6. `Alt+Shift+ArrowUp` and `Meta+ArrowUp` change nothing, call no `edit` and are
+       **not** `defaultPrevented`, by the clause's own listener above.
+  - **Mutation `move-default`**, owned by clause 34: the move branch's `preventDefault` is
+    dropped, so the keydown is not `defaultPrevented` (items 1, 4 and 6 read that), and where the engine
+    applies the platform's editing commands the native paragraph jump runs after the move
+    and the caret is wrong as well. The `preventDefault` sits **before** the edge test, so
+    the edge cases are covered by it.
+    **`move-assigns`**: the move's `insertText` becomes an assignment to `value`, with
+    `noteEdit` still called, so the text and the one `edit` are right and the undo is not.
+    **`move-edge-unguarded`**: the edge test is removed **and a missing neighbour is read as
+    an empty line**, so the key at the first line edits and nothing throws (a throw would
+    fail the error clause too, and isolate nothing). Each body goes in `serve.mjs`'s `MUTATIONS`, guarded to match exactly once, and
+    `checks.mjs`'s `OWNS` gains all three, each to **34**. **The error clause's number
+    moves and no other**; `checks.mjs`'s header still says "thirty-eight" mutations where
+    `OWNS` holds thirty-nine, which the build corrects with the count it leaves.
+  - **Both engines** run it. WebKit's and Chromium's carets differ after a multi-line
+    `insertText`, which is why the selection is read by its text.
+
+- **A risk named, and not decided here.** `setSelectionRange` does not scroll, and the
+  move leaves the caret one line from where it was. At the top or bottom edge of the
+  pane the moved block may therefore sit one line out of view until the next key. **Neither
+  engine in the rig scrolls a pane the way a real window does**, so gate item 5 is where it
+  shows. If it does, the phase's own fix is to read the caret line's offset and adjust
+  `scrollTop` by that one line, and a clause is added for it; if it does not, nothing.
+
+- **Deliberately not in this phase:** duplicating a line; moving a block past more than
+  one neighbour; moving into or out of a list's nesting, which is `Tab`'s job; a menu item
+  or a setting for the chord; the rename field; any change to what the dialect accepts,
+  which is a spec in `Ivapo/md2pdf`. **`Escape` then the key is not special**: the pane is
+  not a keyboard trap for an arrow.
+
+- **Exit gate:**
+
+  1. `bun app/typecheck.mjs` exits 0.
+  2. `cargo test --workspace` passes, unchanged.
+  3. `bun app/harness/checks.mjs` and `--webkit` each print **thirty-five clauses, all
+     passed**, and `--falsify` reports **forty-two mutations** (the tree holds thirty-nine
+     and thirty-four today), each isolating the clause it owns, in both engines. **Clause 31 and the existing mutations
+     pass unchanged**: they are what shows the restructure kept Tab's behaviour.
+  4. `bun app/driver/drive.mjs` and `--falsify` pass, unchanged, run serially per the
+     recorded gate flakes. `bun web/check.mjs` passes, since the web app wears this page.
+  5. **A person's reading at the window**, since a rig does not scroll or compose as a real
+     WKWebView does: in a bullet list, `Option+Down` on an item moves it and the page
+     redraws with the items in the new order; `Option+Up` returns it; a three-line selection
+     moves as a block; `Cmd+Z` after one move undoes it (several successive moves may undo together in
+     WebKit, as in the rig, and that is not a failure); at the top and bottom of a pane that
+     scrolls, the moved line stays in view; `Option+Shift+Up` still selects to the
+     paragraph's start and `Cmd+Up` still jumps to the document's.
+  6. `git status` is clean after the gate.
+
+- **Close-out:** **`rules/desktop-panes.md`** gains the move in the text-pane section beside
+  the `Tab` paragraph, and its clause and mutation counts, its sentence at line 824
+  naming the clauses that own two mutations, and its `covers` line move, read off the tree at
+  build time. **That rule is at 835 of 840 lines**: the paragraph does not
+  fit, and the plan chooses between condensing what the Tab paragraph says twice and
+  raising `max_lines` in the rule's own frontmatter, naming which and why. **`README.md`**
+  gains a line on `Option+Up`/`Down`. **No other rule moves.** **`specs/INDEX.md` and
+  `rules/INDEX.md` are regenerated.** **No `CLAUDE.md` change.**
+
+- **Commit plan.** The drafted phase lands first, on its own, ahead of review. Then one
+  push, two commits: (1) the move branch, clause 34 and its three mutations; (2) the rule,
+  the README, the indexes and the `shipped` date.
 
 <!--
 The review record is a sibling file, not a section: it lives at
