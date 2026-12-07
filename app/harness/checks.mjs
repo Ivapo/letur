@@ -27,7 +27,7 @@
 
    **The suite is falsified before it is trusted.** `--mutate <name>` serves a
    deliberately broken copy and judges that **exactly** the clause that owns it
-   fails; `--falsify` runs all thirty-eight. That is the gate's clause 3, run rather
+   fails; `--falsify` runs all forty-two. That is the gate's clause 3, run rather
    than read.
 
    **`light` is the default colour scheme and it is written down**, because one
@@ -97,7 +97,10 @@ const OWNS = {
   'autosave-failure-unheard': 32,
   'blur-unflushed': 33,
   'dialog-unheld': 33,
-  'hold-unreleased': 33
+  'hold-unreleased': 33,
+  'move-default': 34,
+  'move-assigns': 34,
+  'move-edge-unguarded': 34
 }
 
 /* **58 characters, and the length is asserted rather than trusted.** The
@@ -2892,7 +2895,7 @@ const theTwoAutosaveEvents = async (browser, url) => {
        **Save as's hold also goes before its `edit`**, which nudges the timer.
 
        **The thrown dialog is an unhandled rejection in the page, as it is in
-       the shipped one**, and clause 34 counts those. The ones this clause threw
+       the shipped one**, and clause 35 counts those. The ones this clause threw
        are taken off the count by their message and no other. */
 const theBlurFlushesAndADialogHolds = async (browser, url) => {
   const PROBLEM = 'harness: the panel would not open'
@@ -2993,6 +2996,171 @@ const theBlurFlushesAndADialogHolds = async (browser, url) => {
   return errors
 }
 
+/* 34. **Option+Up and Option+Down move the line, and undo holds.** `mpdf-003`
+       Phase 33.
+
+       **It opens its own page** and records `defaultPrevented` for every
+       arrow key on `document`, which is what tells a swallowed key from one the
+       webview still acts on. **Each press is preceded by `forget()`**, and a
+       600 ms settle follows every assignment of `value`, as clause 31's does.
+       **No assertion depends on how two moves group for undo**: WebKit coalesces
+       successive `insertText` commands, Chromium does not, and the one undo
+       asserted here follows a single move after a fresh assignment.
+       Selections are asserted by the text they cover; a collapsed caret covers
+       none, so its column is read off `selectionStart`. */
+const optionArrowMovesTheLine = async (browser, url) => {
+  const page = await opened(browser, url)
+  const wait = () => page.waitForTimeout(600)
+  const value = () => page.evaluate(() => document.getElementById('text').value)
+  const editCalls = () =>
+    page.evaluate(() =>
+      window.__harness.invokes().filter((i) => i.name === 'edit').map((i) => i.args.text)
+    )
+  const covered = () =>
+    page.evaluate(() => {
+      const t = document.getElementById('text')
+      return t.value.slice(t.selectionStart, t.selectionEnd)
+    })
+  const caret = () =>
+    page.evaluate(() => {
+      const t = document.getElementById('text')
+      const before = t.value.slice(0, t.selectionStart)
+      const from = before.lastIndexOf('\n') + 1
+      const to = t.value.indexOf('\n', from)
+      return { line: t.value.slice(from, to < 0 ? t.value.length : to), column: t.selectionStart - from }
+    })
+  const focusId = () => page.evaluate(() => document.activeElement?.id ?? document.activeElement?.tagName)
+  const prevented = () => page.evaluate(() => window.__arrowPrevented.at(-1))
+  const assign = async (text, a, b = a) => {
+    await page.evaluate(
+      ([text, a, b]) => {
+        const t = document.getElementById('text')
+        t.value = text
+        t.focus()
+        t.setSelectionRange(a, b)
+      },
+      [text, a, b]
+    )
+    await wait()
+  }
+  const select = (a, b = a) =>
+    page.evaluate(([a, b]) => document.getElementById('text').setSelectionRange(a, b), [a, b])
+  const press = async (key) => {
+    await page.evaluate(() => window.__harness.forget())
+    await page.keyboard.press(key)
+  }
+
+  await page.evaluate(() => {
+    window.__arrowPrevented = []
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') window.__arrowPrevented.push(e.defaultPrevented)
+    })
+  })
+
+  const problems = []
+  const expect = (good, what) => good || problems.push(what)
+
+  /* 5. One move, one undo, from a fresh assignment. **It runs first, on the
+     page's own first move.** Measured in WebKit: after other moves have gone
+     through the same textarea and its value has been assigned over, an undo
+     restores against the stale history and gives a garbled buffer
+     (`"x\ny\nz\nwx\ny\nzw"`), which no `insertText` after a fresh page
+     does. The grouping is the engine's, as the phase says, and a clause that
+     asserted an undo after other moves would be asserting it. */
+  await assign('x\ny\nz\nw', 2, 5)
+  await press('Alt+ArrowUp')
+  const moved = await value()
+  await page.keyboard.press('ControlOrMeta+z')
+  const undone = await value()
+  expect(moved === 'y\nz\nx\nw', `the move before the undo gave ${JSON.stringify(moved)}`)
+  expect(undone === 'x\ny\nz\nw', `one undo after one move gave ${JSON.stringify(undone)}`)
+
+  /* 1. A caret in the line, and at column 0. */
+  for (const column of [1, 0]) {
+    await assign('aa\nbb\ncc', 3 + column)
+    await press('Alt+ArrowUp')
+    const up = await value()
+    const edits = await editCalls()
+    const where = await caret()
+    expect(up === 'bb\naa\ncc', `column ${column}: Alt+ArrowUp gave ${JSON.stringify(up)}`)
+    expect(
+      edits.length === 1 && edits[0] === 'bb\naa\ncc',
+      `column ${column}: Alt+ArrowUp made edit calls ${JSON.stringify(edits)}`
+    )
+    expect((await focusId()) === 'text', `column ${column}: focus left the text`)
+    expect((await prevented()) === true, `column ${column}: Alt+ArrowUp was not defaultPrevented`)
+    expect(where.line === 'bb' && where.column === column, `column ${column}: the caret went to ${JSON.stringify(where)}`)
+    await press('Alt+ArrowDown')
+    const down = await value()
+    expect(down === 'aa\nbb\ncc', `column ${column}: Alt+ArrowDown gave ${JSON.stringify(down)}`)
+  }
+
+  /* 2. A selection of two lines, up once and down twice to the last line. */
+  await assign('x\ny\nz\nw', 2, 5)
+  await press('Alt+ArrowUp')
+  const blockUp = await value()
+  const blockUpCovered = await covered()
+  await press('Alt+ArrowDown')
+  await press('Alt+ArrowDown')
+  const blockDown = await value()
+  const blockDownCovered = await covered()
+  expect(blockUp === 'y\nz\nx\nw', `a two-line block up gave ${JSON.stringify(blockUp)}`)
+  expect(blockUpCovered === 'y\nz', `and covered ${JSON.stringify(blockUpCovered)}`)
+  expect(blockDown === 'x\nw\ny\nz', `down twice to the last line gave ${JSON.stringify(blockDown)}`)
+  expect(blockDownCovered === 'y\nz', `and covered ${JSON.stringify(blockDownCovered)}`)
+
+  /* 3. A selection reaching the last line only at column 0 leaves it out. */
+  await assign('x\ny\nz\nw', 2, 4)
+  await press('Alt+ArrowUp')
+  const carved = await value()
+  expect(carved === 'y\nx\nz\nw', `a selection ending at column 0 gave ${JSON.stringify(carved)}`)
+
+  /* 4. The edges, and the places that are no line. */
+  const edges = [
+    ['the first line, up', 'aa\nbb\ncc', 1, 'Alt+ArrowUp'],
+    ['the last line, down', 'aa\nbb\ncc', 7, 'Alt+ArrowDown'],
+    ['the last line before a final newline, down', 'a\nb\n', 3, 'Alt+ArrowDown'],
+    ['the empty piece after a final newline, up', 'a\nb\n', 4, 'Alt+ArrowUp'],
+    ['the empty buffer, down', '', 0, 'Alt+ArrowDown']
+  ]
+  for (const [what, text, at, key] of edges) {
+    await assign(text, at)
+    await press(key)
+    const after = await value()
+    const edits = await editCalls()
+    expect(after === text, `${what} changed the text to ${JSON.stringify(after)}`)
+    expect(edits.length === 0, `${what} made ${edits.length} edit calls`)
+    expect((await prevented()) === true, `${what} was not defaultPrevented`)
+  }
+
+  /* 6. The two chords this phase leaves to the webview. */
+  for (const key of ['Alt+Shift+ArrowUp', 'Meta+ArrowUp']) {
+    await assign('x\ny\nz\nw', 3)
+    await press(key)
+    const after = await value()
+    const edits = await editCalls()
+    expect(after === 'x\ny\nz\nw', `${key} changed the text to ${JSON.stringify(after)}`)
+    expect(edits.length === 0, `${key} made ${edits.length} edit calls`)
+    expect((await prevented()) === false, `${key} was defaultPrevented`)
+  }
+
+  const errors = await drainErrors(page)
+  await page.close()
+
+  note(
+    `block up ${JSON.stringify(blockUp)} (covers ${JSON.stringify(blockUpCovered)}) → down twice ${JSON.stringify(blockDown)}; ` +
+      `column-0 carve-out ${JSON.stringify(carved)}; one move then undo ${JSON.stringify(moved)} → ${JSON.stringify(undone)}`
+  )
+
+  ok(
+    34,
+    'Option+Up and Option+Down move the line, one edit and one undo step a key, and the edges and the other chords are left alone',
+    problems.length === 0,
+    problems.join('; ') || 'a caret, a block, the column-0 carve-out, the edges, one undo, and the two chords that stay native'
+  )
+  return errors
+}
+
 const run = async ({ engine, headed, rev, doc, mutate }) => {
   passed = 0
   failed = 0
@@ -3045,7 +3213,8 @@ const run = async ({ engine, headed, rev, doc, mutate }) => {
       theNameTurnsIntoItsPath,
       tabIndentsAndUndoHolds,
       theTwoAutosaveEvents,
-      theBlurFlushesAndADialogHolds
+      theBlurFlushesAndADialogHolds,
+      optionArrowMovesTheLine
     ]) {
       gather(await check(browser, held.url))
     }
@@ -3060,7 +3229,7 @@ const run = async ({ engine, headed, rev, doc, mutate }) => {
      **It stays last** — it is the only clause that accumulates across every
      other one, so its number moves as clauses are added and theirs do not. */
   ok(
-    34,
+    35,
     'no uncaught error reached the console through any of it',
     errors.total === 0,
     `${errors.total} uncaught, ${errors.loops} of them ResizeObserver` +

@@ -449,6 +449,46 @@ const MUTATIONS = {
     )
   },
 
+  /* `Option+Up` and `Option+Down` are left to the webview, whose paragraph
+     jump runs. **The branch's `preventDefault` and nothing else.** `mpdf-003`
+     Phase 33. */
+  'move-default': (page) => {
+    const call =
+      '          escaped = false\n' +
+      '          e.preventDefault()\n' +
+      '          const value = text.value\n' +
+      '          const start = text.selectionStart\n'
+    if (page.split(call).length !== 2) die('the mutation move-default found no single move preventDefault')
+    return page.replace(
+      call,
+      '          escaped = false\n          const value = text.value\n          const start = text.selectionStart\n'
+    )
+  },
+
+  /* The move is an assignment to `value`, with `noteEdit` still called after
+     it: the text and the one `edit` are right and the undo is not. `mpdf-003`
+     Phase 33. */
+  'move-assigns': (page) => {
+    const call =
+      "            document.execCommand('insertText', false, up ? moved + '\\n' + other : other + '\\n' + moved)\n"
+    if (page.split(call).length !== 2) die('the mutation move-assigns found no single move insertText')
+    return page.replace(
+      call,
+      "            const swapped = up ? moved + '\\n' + other : other + '\\n' + moved\n" +
+        '            text.value = text.value.slice(0, text.selectionStart) + swapped + text.value.slice(text.selectionEnd)\n'
+    )
+  },
+
+  /* The edge test is gone and a missing neighbour is read as an empty line, so
+     the key at the first or last line edits and nothing throws (a throw would
+     fail the error clause too and isolate nothing). `mpdf-003` Phase 33. */
+  'move-edge-unguarded': (page) => {
+    const call =
+      '          if (neighbour === null) return\n' + '          const [nFrom, nTo] = neighbour\n'
+    if (page.split(call).length !== 2) die('the mutation move-edge-unguarded found no single edge test')
+    return page.replace(call, '          const [nFrom, nTo] = neighbour ?? [from, from]\n')
+  },
+
   /* The row's delete draws its mark and names nothing explicitly. **The
      `aria-label` write and nothing else**: the mark still resolves, still wears
      its two inks, still deletes, and the button is left with `title` alone —

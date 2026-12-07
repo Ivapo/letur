@@ -4622,8 +4622,9 @@
       // a refusal is cleared by a keystroke: a compile error is the truth about
       // the document until the next compile says otherwise.
       let refusing = false
-      // `mpdf-003` Phase 30. `indenting` is set around the one `insertText` a
-      // `Tab` makes, so the `input` events that call fires (one per character
+      // `mpdf-003` Phase 30 and 33. `indenting` is set around the one
+      // `insertText` a keystroke makes of its own (`Tab`, and `Option+Up` and
+      // `Option+Down`), so the `input` events that call fires (one per character
       // and per line break, in both engines) do not each reach Rust; the
       // handler calls `noteEdit` once after. `escaped` is set by `Escape` in the
       // text pane and lets the next `Tab` through, so the pane is no keyboard trap.
@@ -6281,6 +6282,22 @@
          stack in both engines, and a multi-line change is a single one, so one
          key is one undo step. `Escape` then `Tab` leaves the pane. */
       const INDENT = '    '
+      /* `mpdf-003` Phase 33. The readings `Tab` and the line move share, pure
+         and taking the text. `lineStart` answers 0 for `at <= 0`:
+         `lastIndexOf('\n', -1)` looks at index 0, and would say 1 for a buffer
+         that opens with an empty line. `touchedLines` is Phase 30's rule: a
+         selection holding no newline touches the one line holding it, and one
+         holding a newline the lines from the one holding its start to the one
+         holding its end, a last line it reaches only at column 0 left out. */
+      const lineStart = (v, at) => (at <= 0 ? 0 : v.lastIndexOf('\n', at - 1) + 1)
+      const lineEnd = (v, at) => {
+        const n = v.indexOf('\n', at)
+        return n < 0 ? v.length : n
+      }
+      const touchedLines = (v, start, end) =>
+        v.slice(start, end).includes('\n')
+          ? [lineStart(v, start), lineEnd(v, end > lineStart(v, end) ? end : end - 1)]
+          : [lineStart(v, start), lineEnd(v, start)]
       /* `mpdf-003` Phase 31. A `blur` writes the buffer at once, where the
          timer would have waited. Rust already holds the pane's text, since
          every `input` sends it. The answer and the rejection are swallowed for
@@ -6297,6 +6314,52 @@
              on to AppKit, which would leave fullscreen. A composing one
              cancels the input method's composition and is not ours. */
           if (!e.isComposing) e.preventDefault()
+          return
+        }
+        /* `mpdf-003` Phase 33. `Option+Up` and `Option+Down` swap the touched
+           lines with the one above or below. One `insertText` over the span of
+           the two, so one key is one undo step and one `edit`; its own call,
+           not `Tab`'s. The `preventDefault` goes first, so the edges are
+           swallowed and the platform's paragraph jump never runs there. */
+        if (
+          (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+          e.altKey &&
+          !e.shiftKey &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          !e.isComposing
+        ) {
+          escaped = false
+          e.preventDefault()
+          const value = text.value
+          const start = text.selectionStart
+          const end = text.selectionEnd
+          const up = e.key === 'ArrowUp'
+          // The empty piece after a final newline is no line.
+          const last = value.endsWith('\n') ? value.length - 1 : value.length
+          const [from, to] = touchedLines(value, start, end)
+          if (from > last) return
+          const neighbour = up
+            ? from > 0
+              ? [lineStart(value, from - 1), from - 1]
+              : null
+            : to < last
+              ? [to + 1, lineEnd(value, to + 1)]
+              : null
+          if (neighbour === null) return
+          const [nFrom, nTo] = neighbour
+          const moved = value.slice(from, to)
+          const other = value.slice(nFrom, nTo)
+          const shift = other.length + 1
+          text.setSelectionRange(up ? nFrom : from, up ? to : nTo)
+          indenting = true
+          try {
+            document.execCommand('insertText', false, up ? moved + '\n' + other : other + '\n' + moved)
+          } finally {
+            indenting = false
+          }
+          noteEdit()
+          text.setSelectionRange(up ? start - shift : start + shift, up ? end - shift : end + shift)
           return
         }
         if (e.key !== 'Tab' || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) {
@@ -6324,15 +6387,10 @@
           }
           noteEdit()
         }
-        const lineStart = (at) => value.lastIndexOf('\n', at - 1) + 1
-        const lineEnd = (at) => {
-          const n = value.indexOf('\n', at)
-          return n < 0 ? value.length : n
-        }
         const multi = value.slice(start, end).includes('\n')
 
         if (!multi) {
-          const from = lineStart(start)
+          const [from, to] = touchedLines(value, start, end)
           if (!e.shiftKey) {
             // The indent goes at the line's start, wherever the caret is, so
             // `- a` then `Tab` nests the item.
@@ -6341,7 +6399,7 @@
             text.setSelectionRange(start + INDENT.length, end + INDENT.length)
             return
           }
-          const line = value.slice(from, lineEnd(start))
+          const line = value.slice(from, to)
           const cut = line.startsWith('\t') ? 1 : line.match(/^ {0,4}/)[0].length
           if (cut === 0) return
           const [a, b] = [start, end].map((p) => Math.max(from, p - cut))
@@ -6351,9 +6409,8 @@
           return
         }
 
-        const first = lineStart(start)
         // A last line the selection reaches only at column 0 is left out.
-        const last = lineEnd(end > lineStart(end) ? end : end - 1)
+        const [first, last] = touchedLines(value, start, end)
         const lines = value.slice(first, last).split('\n')
         const out = lines.map((l) => {
           if (!e.shiftKey) return INDENT + l
