@@ -262,6 +262,9 @@ compiling the whole document while you edit the citations.
 is `- a`, `Tab`, `- b`. A selection over several lines moves all of them, and `⌘Z` undoes
 one press. `Escape` then `Tab` moves on to the next control.
 
+**`Option+Up` and `Option+Down` move the line** (or every line a selection touches) past its
+neighbour, and `⌘Z` undoes the move.
+
 ## Developing
 
 The Rust suite needs nothing beyond a toolchain:
