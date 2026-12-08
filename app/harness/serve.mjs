@@ -489,6 +489,21 @@ const MUTATIONS = {
     return page.replace(call, '          const [nFrom, nTo] = neighbour ?? [from, from]\n')
   },
 
+  /* The selection is put back and the pane is left where it was, so a block
+     carried past the pane's foot or head is out of sight. **The reveal and
+     nothing else.** `mpdf-003` Phase 33. */
+  'move-unscrolled': (page) => {
+    const block =
+      "          const edge = mirror.children[text.value.slice(0, up ? nFrom : nTo).split('\\n').length - 1]\n" +
+      '          if (edge instanceof HTMLElement) {\n' +
+      '            const bottom = edge.offsetTop + edge.offsetHeight\n' +
+      '            if (!up && bottom > text.scrollTop + text.clientHeight) text.scrollTop = bottom - text.clientHeight + 12\n' +
+      '            else if (up && edge.offsetTop < text.scrollTop) text.scrollTop = edge.offsetTop - 12\n' +
+      '          }\n'
+    if (page.split(block).length !== 2) die('the mutation move-unscrolled found no single reveal')
+    return page.replace(block, '')
+  },
+
   /* The row's delete draws its mark and names nothing explicitly. **The
      `aria-label` write and nothing else**: the mark still resolves, still wears
      its two inks, still deletes, and the button is left with `title` alone —

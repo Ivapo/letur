@@ -27,7 +27,7 @@
 
    **The suite is falsified before it is trusted.** `--mutate <name>` serves a
    deliberately broken copy and judges that **exactly** the clause that owns it
-   fails; `--falsify` runs all forty-two. That is the gate's clause 3, run rather
+   fails; `--falsify` runs all forty-three. That is the gate's clause 3, run rather
    than read.
 
    **`light` is the default colour scheme and it is written down**, because one
@@ -100,7 +100,8 @@ const OWNS = {
   'hold-unreleased': 33,
   'move-default': 34,
   'move-assigns': 34,
-  'move-edge-unguarded': 34
+  'move-edge-unguarded': 34,
+  'move-unscrolled': 34
 }
 
 /* **58 characters, and the length is asserted rather than trusted.** The
@@ -3144,6 +3145,33 @@ const optionArrowMovesTheLine = async (browser, url) => {
     expect((await prevented()) === false, `${key} was defaultPrevented`)
   }
 
+  /* 7. **A block moved a long way stays in view.** `setSelectionRange` does not
+     scroll, so a selection carried down past the pane's foot (or up past its
+     head) was left where the reader could not see it. A three-line block is
+     carried 30 lines down and back in a buffer well taller than the pane, and
+     after every press the row at the edge it moved toward must lie inside the
+     pane. The row is read off `#mirror`, whose rows lay out as the textarea's
+     do, against the textarea's own `scrollTop` and `clientHeight`. */
+  const LONG = Array.from({ length: 120 }, (_, i) => `line ${i}`).join('\n')
+  const at = (n) => LONG.split('\n').slice(0, n).join('\n').length + (n > 0 ? 1 : 0)
+  await assign(LONG, at(10), at(13) - 1)
+  const edgeInView = (key) =>
+    page.evaluate((down) => {
+      const t = document.getElementById('text')
+      const m = document.getElementById('mirror')
+      const upto = down ? t.selectionEnd : t.selectionStart
+      const row = m.children[t.value.slice(0, upto).split('\n').length - 1]
+      const top = row.offsetTop - t.scrollTop
+      return { top, bottom: top + row.offsetHeight, height: t.clientHeight }
+    }, key === 'Alt+ArrowDown')
+  const lost = []
+  for (const key of [...Array(30).fill('Alt+ArrowDown'), ...Array(30).fill('Alt+ArrowUp')]) {
+    await press(key)
+    const seen = await edgeInView(key)
+    if (seen.top < 0 || seen.bottom > seen.height) lost.push(`${key} left its edge at ${seen.top}..${seen.bottom} of ${seen.height}`)
+  }
+  expect(lost.length === 0, `a moved block left the pane: ${lost.slice(0, 2).join(' | ')}`)
+
   const errors = await drainErrors(page)
   await page.close()
 
@@ -3156,7 +3184,7 @@ const optionArrowMovesTheLine = async (browser, url) => {
     34,
     'Option+Up and Option+Down move the line, one edit and one undo step a key, and the edges and the other chords are left alone',
     problems.length === 0,
-    problems.join('; ') || 'a caret, a block, the column-0 carve-out, the edges, one undo, and the two chords that stay native'
+    problems.join('; ') || 'a caret, a block, the column-0 carve-out, the edges, one undo, the two chords that stay native, and a block carried out of the pane and back'
   )
   return errors
 }

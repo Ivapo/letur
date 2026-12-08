@@ -6360,6 +6360,17 @@
           }
           noteEdit()
           text.setSelectionRange(up ? start - shift : start + shift, up ? end - shift : end + shift)
+          /* `setSelectionRange` does not scroll, and the block has moved a line
+             from where the caret last was. The edge it moved toward (the top of
+             its first row going up, the bottom of its last going down) is kept in
+             view; `noteEdit` has already re-laid the mirror, whose rows lay out
+             as the textarea's do. 12 is the pane's own padding. */
+          const edge = mirror.children[text.value.slice(0, up ? nFrom : nTo).split('\n').length - 1]
+          if (edge instanceof HTMLElement) {
+            const bottom = edge.offsetTop + edge.offsetHeight
+            if (!up && bottom > text.scrollTop + text.clientHeight) text.scrollTop = bottom - text.clientHeight + 12
+            else if (up && edge.offsetTop < text.scrollTop) text.scrollTop = edge.offsetTop - 12
+          }
           return
         }
         if (e.key !== 'Tab' || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) {
