@@ -170,7 +170,7 @@ phases:
     by: null
   - name: "Phase 33 — Option+Up and Option+Down move the line"
     reviewed: 2026-12-07
-    shipped: null
+    shipped: 2026-12-08
     cut: null
     by: null
 
