@@ -31,7 +31,7 @@ phases:
     cut: null
     by: null
   - name: "Phase 5 — the converter runs in an instance of its own, and a crash costs only that one"
-    reviewed: null
+    reviewed: 2026-12-30
     shipped: null
     cut: null
     by: null
@@ -447,6 +447,10 @@ than a choice:
   release to link to today. *(needs-input — Phase 2; the default is no link, and the
   phase builds with the default.)*
 - **OQ-3** — What does a large project cost in a tab? The 64 MB refusal is a guard.
+  **Since Phase 5 a compile copies the files the document names up to three times more**: into
+  the question, into the second instance, and out of the question there. The PDF, which holds
+  the images too, comes back the same way. A module's memory never shrinks, so the figure is
+  taken after a compile and in both instances.
   *(deferred by evidence — measure the showcase and one image-heavy project in Phase 3.)*
 - **OQ-4** — Images by URL: the host could fetch through the browser where the site
   grants CORS. *(design call — deferred; no phase here.)*
@@ -659,7 +663,8 @@ tomorrow.*
   created, edited, saved and reloaded comes back with the same files and the same main;
   an unsaved edit does not survive a reload; import of a three-file folder then export
   produces a `.zip` whose entries equal the imported bytes; a deleted file is gone after
-  reload. OQ-1 is resolved before this gate is written.
+  reload; and Phase 5's *new launch*, a stored project whose file crashes the converter, opens
+  and says so. OQ-1 is resolved before this gate is written.
 - **Close-out:** `rules/web-app.md` gains the store; the README says where a web
   project lives and how to get it out; `mpdf-006` §1.2's persistence non-goal takes its
   `CORRECTED` note.
@@ -713,34 +718,52 @@ refused. The project is in that instance's memory only.
 - **Scope:**
   - **`project/src/engine.rs` gains `wire`**: a question and an answer as bytes, lengths as
     little-endian `u32`, no new dependency. `serve` reads a question, asks the engine and
-    writes the answer. A malformed answer reads as a crash.
+    writes the answer. **All three fields of a `Failed` cross**, `crashed` among them. A
+    malformed answer reads as a crash.
   - **`web/src/lib.rs`**: `Session::new` gives its `Preview` an `Engine` that calls an imported
-    `ask`. The module also exports three plain C functions, `converter_room`,
-    `converter_answer` and `converter_said`. **Not `#[wasm_bindgen]`**: the glue it writes
-    holds one instance in a module-level variable, and this is another.
+    `ask`, **found on the worker's global object**, where the worker puts it before the
+    `Session` is made. Not `#[wasm_bindgen(module = …)]`: that copies the file into
+    `pkg/snippets/`, and the glue and the worker would each hold a copy with its own instance.
+    **When `ask` throws, the answer is `Failed::crash()`, with `crashed` true**:
+    `discover_main` reads the flag and not the sentence. The module also exports three plain C
+    functions: `converter_room` gives the space for a question, `converter_answer` answers it,
+    and `converter_said` gives the last panic's text. **Not `#[wasm_bindgen]`**: the glue it
+    writes holds one instance in a module-level variable, and this is another. The converter
+    sets **a panic hook of its own, once in an instance's life**, that keeps the text for
+    `converter_said`: the glue's start function, which sets the session's, never runs there.
   - **`web/host/converter.mjs`, new.** It makes the second instance from the same compiled
     `WebAssembly.Module`, with every import a function that throws, since a converter reaches
-    nothing. `ask` copies the question in, calls, and copies the answer out. **When the call
-    throws, the instance is dropped before anything else happens**, the panic's text goes to
-    `console.error`, and the session gets the sentence. The next question makes a new one.
+    nothing. `ask` copies the question in, calls, and copies the answer out. **When any of that
+    throws, making the instance included, the instance is dropped before anything else
+    happens**, the panic's text goes to `console.error`, and the session gets the sentence. A
+    stack overflow leaves no text, and asking for it may throw too: the trap's own words are
+    then all the console gets. The next question makes a new instance.
     **`memory.buffer` is read after the call and never before**: the first conversion grows
     the memory, which detaches the old buffer.
   - **`web/host/worker.mjs`** compiles the module once and instantiates it twice. It is still
     one download. **The call is synchronous and in the same worker**, so messages are answered
     in arrival order as before, and `host.mjs` does not change.
-  - `discover_main` and `masters` ask through the same `Engine`.
+  - `discover_main` and `masters` ask through the same `Engine`, as they do since `mpdf-003`
+    Phase 34: `Session::open_document` hands them the `Preview`'s.
+  - The comment on `project/src/engine.rs:Engine`'s `default`, *"a crash traps as it always
+    has"*, is put right: the web session no longer uses that default.
 
-- **What a prototype showed**, 2026-12-30, on 0.5.0, in Chromium and WebKit: both documents,
-  every way in below, all right; `web/check.mjs` passed its 14 clauses in each.
-  - **Time**: no difference. Median of 25 compiles, two runs each way: the showcase takes 27
-    to 30 ms in Chromium and 25 to 27 in WebKit with two instances, 30 to 31 and 26 to 28 with
-    one; a one-line document takes about 3 ms in all four.
-  - **Memory: 14.4 MB more.** After the showcase's compiles, one instance holds 142.9 MB; two
-    hold 142.4 and 14.9. The second copy is the module's own data, which is mostly fonts.
-    **After a crash the converter's memory starts again from 14.2 MB.**
-  - **Size**: 5,568 bytes raw, 3,625 under brotli, over 0.5.0 without it.
-  - **A new instance starts in 4 to 9 ms.** Its first conversion is slower than the next, its
-    caches being empty. A second instance is made only after a crash.
+- **What a prototype showed**, 2026-12-30, on `7f283d2`, in Chromium and WebKit: every case of
+  gate items 1 and 2 passes in both, driven with no hook in `host.mjs`, and `web/check.mjs`
+  passes its 14 clauses in each.
+  - **Time**: no difference. Median of 25 compiles, two runs each way: the showcase takes 16.5
+    and 16.8 ms in Chromium with two instances and 16.4 and 16.7 with one, 15 and 17 in WebKit
+    against 16 and 16; a one-line document takes about 2 ms in all four.
+  - **Memory: about 15 MB more.** After the showcase's compiles the converter holds 142.7 MB
+    and the session 14.9; one instance held 142.9 in all. The second copy is the module's own
+    data, which is mostly fonts. **After a crash the converter's memory starts again from 14.2
+    MB**, and the dropped instance's is the browser's to collect, so just after one the tab can
+    hold more. 1,007 instances made in a row, one crash after another, never failed to start.
+  - **Size**: 33,289,899 bytes raw and 9,930,790 under brotli, 8,083 more and 1,899 fewer than
+    `7f283d2`.
+  - **A new instance is cheap, and made only after a crash.** Opening the reference crashes
+    five questions, each on a new instance, and takes 7 ms in Chromium and 8 in WebKit in all.
+    A new instance's first conversion is slower than the next, its caches being empty.
   - **A stack overflow is contained too**, which the desktop cannot do: 200 nested `\sqrt{`
     trap in both engines, and are an error like the rest.
 
@@ -749,44 +772,81 @@ refused. The project is in that instance's memory only.
 
 - **Exit gate:**
   1. `web/check.mjs` gains clause `p`, in **both** browsers, for the reference and the diagram
-     of `mpdf-003` Phase 34, written with escapes:
+     of `mpdf-003` Phase 34, written with escapes. **It needs no hook in `host.mjs`.** A second
+     file is made with the commands the panel sends: `create_file`, `set_edited`, `edit`,
+     `save`. `open_document` on one of them, with nothing staged, then opens the same project
+     again on that path. **Only the two *beside* cases need that last call**: Open… stages one
+     file alone, so until Phase 3's import no reader opens a file beside another, and the two
+     hold the rule for that phase.
      - **Typing**: the state is `stale`, `#error` shows the sentence, `#pages` keeps its
        canvas and wears `stale`; `export_path` is refused and `save` is not; the text put
-       right is `current` at a higher revision; Export then downloads.
-     - **Open** answers, `failed`, with the sentence. **A good file beside a bad one** opens as
-       its own main, `current`. **Set main** to the bad one says so, and back is `current`.
-       **A section in the pane** crashes and is put right.
+       right is `current` at a higher revision; Export then downloads. **The console has an
+       error holding `panicked at`**, the panic's own text, and the page has asked for one
+       `.wasm`. **Twenty crashing edits in a row**, each left to compile, then good text, is
+       `current`: one compile of the reference crashes three questions, so that is some sixty
+       instances made and dropped.
+     - **Open**, by the button and a file chooser: `failed`, with the sentence, and `#pages` is
+       hidden and empty, since the window clears it before it asks. **A good file beside a bad
+       one** opens as its own main, `current`. **The reverse, for the reference only**: the
+       crashing file opened beside a sound master stays the main and in the pane, with the
+       sentence. The diagram does not crash `section_paths`, so there the master opens, as
+       shipped. **Set main** to the bad one, by its row's button, says so, and back is
+       `current`. **A section in the pane** crashes and is put right.
      - **Nothing is lost**: a file made since the open, and one saved, are still listed and
        still hold their bytes after a crash; one deleted is still gone.
      - **200 nested `\sqrt{`** typed is an error, and put right redraws.
      - **Two ways in do not exist here, and the clause says so**: a tab watches nothing (§1.2),
        and until Phase 3 a new launch seeds a landing-page example. **Phase 3's gate takes the
        new launch**: a stored project whose file crashes opens and says so.
-  2. The clause does not rest on those libraries: its typing case runs once more with
-     `converter.mjs` served, through Playwright's `route`, with a throw put in front of the call
-     when the question holds a marker word.
-  3. **Each wrong fix fails, by the case named.** The first was built and run.
+  2. **Two changed copies of `converter.mjs`**, in both browsers, served through Playwright's
+     `BrowserContext.route`, which reaches a file that a module worker imports (tried in both).
+     The clause dies if the copy it serves is not a changed one.
+     - **A throw put in front of the call when the question holds a marker word**: the typing
+       case runs once more on it, so the clause does not rest on those two libraries' faults.
+       No panic happens there, so the `panicked at` line is not asked for.
+     - **A count of the instances made**: one after three good edits, and more after a crash and
+       the text put right. The copy prints the running number and the clause reads the highest:
+       WebKit folds equal console lines of a worker into one, so counting lines comes out low.
+  3. **Each wrong fix fails, by the case named, in both browsers.** The first needs the count:
+     **a kept instance goes on answering**. With it, every case of item 1 passes in WebKit, ten
+     stack overflows included, and in Chromium only the 200 `\sqrt{` put right stays `stale`.
+     It is dropped all the same, since a trap leaves its stack and its half-done work as they
+     were, and nothing says what the next answer is worth.
 
      | The wrong fix | What catches it |
      |---|---|
-     | the trapped instance is kept | the text put right: still `stale` |
+     | the trapped instance is kept | the count: still one after a crash |
+     | a new instance for every question | the count: more than one after good edits |
+     | the converter given no panic hook | typing: nothing in the console holds `panicked at` |
+     | the module fetched a second time for the converter | typing: two `.wasm` requests |
+     | the right sentence with `crashed` false | the crashing file beside a sound master: the master opens |
      | the host catches the rejection and announces, one instance | the text put right; `save` is refused |
      | a new session from the files as opened | the file made since the open is gone |
      | the session never given its `Engine` | typing: no error is said |
-     | `memory.buffer` read before the call | every first conversion fails |
+     | `memory.buffer` read before the call | every clause that opens an example: no page is ever drawn |
 
   4. The other 14 clauses pass unchanged in both, clause (c)'s byte comparison among them: an
      answer that crossed two instances is still the CLI's bytes.
   5. `cargo test --workspace`: **201 passed**, three more than `mpdf-003` Phase 34 leaves. A
-     question and an answer of each kind survive `wire`; a cut-short answer reads as a crash;
-     `serve` on the showcase answers the engine's own bytes.
-  6. **Predictions**: the module within 10 KB of 33,284,799 bytes raw and 9,934,626 under
-     brotli; the showcase within 10% of one instance's time on the same machine.
-- **Close-out:** `rules/web-app.md`, **199 of 220 lines**, gains the second instance, corrects
-  *"It instantiates the module once"*, and takes the size and memory; what does not fit is
-  condensed there. `rules/desktop-compile.md` names `wire` in one line if the door's paragraph
-  needs it. README: none, since nothing the reader does changes. Both indexes regenerated.
-  `CLAUDE.md`: none.
+     question and an answer of each kind survive `wire`, a `Failed` with a `url` and `crashed`
+     true among them, since no browser case can show that either field crosses; a cut-short
+     answer reads as a crash; `serve` on the showcase answers the engine's own bytes. **And
+     `cargo clippy -p letur-project -- -D clippy::disallowed_methods -D
+     clippy::disallowed_types` passes**: `serve` asks through `in_process`.
+  6. **Predicted, recorded, and passing or failing nothing**, as in `mpdf-003` Phase 34: the
+     module's size, against a local build of `7f283d2`, 33,281,816 bytes raw and 9,932,689
+     under `brotli -q 11`, and never against CI's; the showcase's time, against one instance's
+     on the same machine; both instances' memory. The prediction is the prototype's figures,
+     above: about 33.29 MB and 9.93 MB, no difference in time, about 15 MB more. **Time and
+     memory are taken with a changed copy of the host files outside the repository**, so
+     nothing that ships answers a question only a measurement asks.
+- **Close-out:** `rules/web-app.md`, **203 of 220 lines**, gains the second instance and
+  `web/host/converter.mjs` in its `sources`, corrects *"It instantiates the module once"* and
+  *"The guard behind that door catches nothing here"*, names clause `p` beside the others, and
+  takes the size and memory; what does not fit is condensed there. `rules/desktop-compile.md`
+  is **300 of 300 and gets no line**: `wire` is the browser's, and `rules/web-app.md` says it.
+  README: none, since nothing the reader does changes. Both indexes regenerated. `CLAUDE.md`:
+  none.
 - **Commit plan.** One push, two commits: (1) `wire`, the exports, `converter.mjs`, the worker
   and clause `p`; (2) the rule, the indexes and the `shipped` date. **The push to `main`
   touches `web/` and `project/`, so it publishes the website.**
