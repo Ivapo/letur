@@ -61,7 +61,7 @@ covers: >
   rig that drives the shipped binary instead and which of the three kinds of
   claim belongs where, and the seven defects none of them reaches
 max_lines: 840
-generated: 2026-09-22
+generated: 2026-12-30
 ---
 
 # Desktop panes
@@ -857,7 +857,7 @@ driver's; and **a claim about how the engine that ships *renders*** is the drive
 not because it is about the window but because only the driver reaches that engine. The
 two drawn marks are that third kind: it reads them at the size their own `svg` attributes
 declare, in their two inks, with the footer still the height its own rule declares —
-**six clauses and three mutations**, the third `marks-unlit` in this rig's terms, an own
+**eight clauses and three mutations**, the third `marks-unlit` in this rig's terms, an own
 `setAttribute` swallowing the state attribute the ink rule selects on. **The fifth is the
 ink's**, and it is the only place the two boxes are compared in the engine that ships:
 `#mirror` and `#text` report `scrollHeight` **236612 and 236612** over 1,880 rows, exactly
@@ -878,14 +878,14 @@ makes one request and draws the page, with `127.0.0.1` written under the
 fixture's canonical root in `sites.json`. **Then it reads the mutation counter,
 quits the app, launches a second one and opens the same file**: the page is
 current with no press and the server has had one more. The counter is read before
-the quit because the page holding it goes with the process. The app is launched
-with `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` cleared and `NO_PROXY=127.0.0.1`
-set, `ureq` honouring those with no loopback exemption of its own, and
-`sites.json` is prepared before the launch — the fixture's entry removed, since an
-interrupted run would otherwise leave the site allowed and nothing in the app can
-take it back. It carries **no mutation**: its defects are Rust's, and the suite's
-own cases falsify those. **So the run restores two files rather than one**,
-`settings.json` and `sites.json` both, to whatever it found.
+the quit because the page holding it goes with the process. It carries **no
+mutation**: its defects are Rust's, and the suite's own cases falsify those. The run
+restores `settings.json` and `sites.json` both, to whatever it found.
+
+**The seventh and the eighth run before it**, in scratch folders of their own. The seventh
+types and requires the file to equal the pane. The eighth gives the window each document
+known to crash the converter, typed, opened and written from outside: the sentence is in
+`status` and in `#error`, the process is alive, and good text is drawn again.
 
 Neither rig reaches more of the seven below than the other.
 

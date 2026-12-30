@@ -149,6 +149,21 @@ const DOT = join(REPO, 'tests', 'fixtures', 'dot.png')
    binary, not the crate. */
 const SETTLE = 1000
 
+/* `project/src/engine.rs:CRASHED`, word for word, for `SETTLE`'s reason: what
+   the window has to say is the whole of clause 8's claim about it. */
+const CRASHED =
+  'the converter crashed on this document. The fault is in the converter, not in what you wrote. ' +
+  'If a page is showing, it is the last good one.'
+
+/* The two documents known to crash the converter, `mpdf-003` Phase 34. **Escapes
+   and not files**: six trailing spaces and a non-breaking space do not survive an
+   editor. If the engine ever takes either, clause 8 says the sentence was never
+   said, and the suite's converter with a fault of its own is what still holds. */
+const CRASHING = {
+  reference: '- item\n- [note]:`\n      \n',
+  diagram: '```mermaid\nerDiagram\n  A ||--o{ B : has\n  A {\u00a0string name }\n```\n'
+}
+
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /* The IPC round trip and a paint, which is what `set_appearance` costs: it
@@ -561,7 +576,7 @@ const PRESS = `
   return true
 `
 
-/* What clause 6 reads: the status Rust answers, and what the page drew from it.
+/* What clauses 6 and 8 read: the status Rust answers, and what the page drew from it.
    **Both**, because the claim spans the two: Rust words the line and the page
    places it, and a clause that read only one could not tell a window that says
    nothing from one that was told nothing.
@@ -1058,6 +1073,99 @@ const theBufferReachesTheDiskWithoutASave = async (held, scratch) => {
 }
 
 
+/* 8. **A crash in the converter is a sentence, and the window outlives it.**
+      `mpdf-003` Phase 34. The suite puts every way in through `Session`; what it
+      cannot show is that the **binary** is built with a panic that unwinds, that
+      the sentence crosses the real IPC into `#error`, and that the process is
+      still there afterwards — which is the half an author lost.
+
+      For each of the two documents, three ways in: typed into a good file,
+      opened, and written into the open file from outside. After each, Rust
+      answers the sentence and the page places it, the process is alive, and good
+      text is drawn again.
+
+      **The outside write waits for the pane's own autosave**, because over a
+      dirty buffer it would rightly be a divergence and not a compile.
+
+      **In scratch folders of its own, before clause 6**, which quits the window
+      and stays last. It opens and never sets a main, so `projects.json` is not
+      written. **It carries no mutation**, for clause 6's reason: its defects are
+      Rust's, and the suite's own cases falsify those. */
+const aCrashIsASentenceAndTheWindowOutlivesIt = async (held, scratch, alive) => {
+  const good = (n) => `# Good, ${n}\n\nA page that works.\n`
+  const name = 'a document that crashes the converter says so, the window lives, and good text is drawn again'
+  const wrong = []
+  let step = 'the start'
+
+  const opens = async (file) => {
+    const opened = await held.async(OPEN_DOCUMENT, [file])
+    if (opened !== true) throw new Error(`open_document refused ${file}: ${opened}`)
+  }
+  const crashed = async (state) => {
+    const said = await untilSaid(held, (s) => s.refused === CRASHED && (s.refusal ?? '').includes(CRASHED))
+    const right = said.refused === CRASHED && (said.refusal ?? '').includes(CRASHED) && said.state === state
+    if (!right) wrong.push(`${step}: wanted ${state} and the sentence, got ${JSON.stringify(said)}`)
+    if (!alive()) wrong.push(`${step}: the process ended`)
+    note(`${step}: ${said.state}, ${said.refused === CRASHED ? 'the sentence' : JSON.stringify(said.refused)}`)
+  }
+  const drawn = async () => {
+    const said = await untilSaid(held, (s) => s.state === 'current' && s.refused === null)
+    if (said.state !== 'current' || said.refused !== null) {
+      wrong.push(`${step}, put right: got ${JSON.stringify(said)}`)
+    }
+  }
+
+  try {
+    for (const [document, text] of Object.entries(CRASHING)) {
+      const typed = join(dirname(scratch.crash), document, 'typed', 'typed.md')
+      const holds = join(dirname(scratch.crash), document, 'holds', 'holds.md')
+      for (const [file, first] of [[typed, good(1)], [holds, text]]) {
+        mkdirSync(dirname(file), { recursive: true })
+        writeFileSync(file, first)
+      }
+
+      step = `the ${document}, typed`
+      await opens(typed)
+      await drawn()
+      await held.sync(INK_FILL, [text])
+      await crashed('stale')
+      await held.sync(INK_FILL, [good(2)])
+      await drawn()
+
+      step = `the ${document}, opened`
+      await opens(holds)
+      await crashed('failed')
+      await held.sync(INK_FILL, [good(3)])
+      await drawn()
+
+      step = `the ${document}, written from outside`
+      for (let i = 0; i < 40 && readFileSync(holds, 'utf8') !== good(3); i++) await wait(250)
+      if (readFileSync(holds, 'utf8') !== good(3)) throw new Error(`${holds} was never autosaved, so there is no clean buffer to write under`)
+      writeFileSync(holds, text)
+      await crashed('stale')
+      writeFileSync(holds, good(4))
+      await drawn()
+    }
+  } catch (problem) {
+    if (alive()) throw problem
+    wrong.push(`${step}: the process ended (${problem.message})`)
+  }
+
+  ok(8, name, wrong.length === 0, wrong.join('; ') || 'two documents, three ways in each, one process throughout')
+}
+
+/** Poll what the window says until it says this, or give up and answer what it
+    last said. */
+const untilSaid = async (held, done) => {
+  let said = {}
+  for (let i = 0; i < 40; i++) {
+    said = await held.async(ASK_WEB)
+    if (done(said)) return said
+    await wait(250)
+  }
+  return said
+}
+
 /* 6. **An image on the web is fetched when the author says so, and the site is
       remembered across a launch.** `mpdf-003` Phase 25, over the shipped binary
       and the real client — which is what puts it here rather than in the suite:
@@ -1174,11 +1282,15 @@ const run = async ({ mutate }) => {
   }
   forgetTheFixtureRoot(sites)
 
-  /* Where the two clauses that type put their files. **Under the system's
-     temporary directory and removed in the `finally`**, and in two folders: a
+  /* Where the three clauses that type put their files. **Under the system's
+     temporary directory and removed in the `finally`**, and a folder each: a
      folder holding two masters would make `open_document` choose between them. */
   const scratchRoot = mkdtempSync(join(tmpdir(), 'letur-drive-'))
-  const scratch = { long: join(scratchRoot, 'long', 'long.md'), typed: join(scratchRoot, 'typed', 'typed.md') }
+  const scratch = {
+    long: join(scratchRoot, 'long', 'long.md'),
+    typed: join(scratchRoot, 'typed', 'typed.md'),
+    crash: join(scratchRoot, 'crash', 'crash.md')
+  }
   for (const file of Object.values(scratch)) {
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, '# Scratch\n\nBefore anything is typed.\n')
@@ -1205,10 +1317,15 @@ const run = async ({ mutate }) => {
     await marksAtAWidthTheDriverSet(driven)
     await theInstrumentSeesALoop(driven)
     await marksInTheEngineThatShips(driven)
-    /* These two open scratch documents and type into them, and the four above
+    /* These three open scratch documents and type into them, and the four above
        were written against neither. Each says why it is not on a fixture. */
     await theInkWrapsWhereTheTextareaDoes(driven, scratch)
     await theBufferReachesTheDiskWithoutASave(driven, scratch)
+    await aCrashIsASentenceAndTheWindowOutlivesIt(
+      driven,
+      scratch,
+      () => app.exitCode === null && app.signalCode === null
+    )
 
     /* **Last, and it quits this window in the middle of itself.** The mutation
        counter is read here, before the process holding it is gone. */

@@ -310,9 +310,9 @@ $ bun web/hero.mjs             # web/hero-*.png, web/pages/*.png and pages.json
 $ bun web/hero.mjs --shots     # _shots/, fourteen screenshots
 ```
 
-**After an engine bump, run `bun web/hero.mjs` before `bun web/check.mjs`.** Every PDF
-changes, and the check refuses a row's picture made from another PDF than the one the
-page now sets; the command prints each picture's `width` and `height`, which go into
+**After an engine bump, run `bun web/hero.mjs` before `bun web/check.mjs`.** A PDF
+may change, and the check says which: it refuses a row's picture made from another PDF than
+the one the page now sets. The command prints each picture's `width` and `height`, which go into
 `web/index.html` by hand. The deploy does not run the check, so this is what keeps stale
 pictures off the published page.
 

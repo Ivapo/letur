@@ -16,7 +16,7 @@ covers: >
   window's tokens it copies and the three colour rules with their ratios, the
   fonts it hosts itself, the hero picture of the window, and what the page weighs
 max_lines: 250
-generated: 2026-09-26
+generated: 2026-12-30
 ---
 
 # Web demo
@@ -258,7 +258,7 @@ source-first.
 
 **What it weighs**, measured 2026-09-26 after `mpdf-006` Phase 7, raw and under
 `brotli -q 11`: the HTML 33,759 and 8,504 bytes; the four fonts 93,008, which woff2 has
-already compressed; the two hero images 66,260 and 66,303 raw, about 50,800 each, of which
-a visitor loads one; the nine pictures in `pages/` 218,418 raw and 202,399 under brotli,
+already compressed; the two hero images, captured again 2026-12-30, 64,005 and 64,039 raw,
+about 48,400 each, of which a visitor loads one; the nine pictures in `pages/` 218,418 raw and 202,399 under brotli,
 from display-math's 5,099 to frontmatter's 61,580. **Recorded, not budgeted**: the nine
 are `loading="lazy"`, so a visitor pays for the rows they scroll to.

@@ -12,6 +12,7 @@ sources:
   - project/clippy.toml
   - project/src/files.rs
   - project/src/document.rs
+  - project/src/engine.rs
   - project/src/preview.rs
   - project/src/remote.rs
   - app/dist/index.html
@@ -58,7 +59,7 @@ covers: >
 # the bundle and the document association — some 540 lines under a cap that binds
 # again.
 max_lines: 600
-generated: 2026-09-22
+generated: 2026-12-30
 ---
 
 # Desktop
@@ -97,24 +98,25 @@ section come off the disk, and the buffer stands in for the one file the pane ha
 
 ## The crate
 
-**A hundred and sixty-four committed files, and 152 of them are third-party
+**A hundred and seventy-two committed files, and 152 of them are third-party
 declarations and modules that nothing here builds**: `app/types/pdfjs/` is the
 149-file, 824 KB `types/` tree of the same `pdfjs-dist` 6.2.108 tarball as the
 two vendored `.mjs` modules under `dist/pdfjs/`, which with their shared
-Apache-2.0 licence make three more. Of the twelve that are this project's,
-`src/` is `main.rs` and three modules. `Cargo.toml` names `tauri` 2.11.5,
+Apache-2.0 licence make three more. Of the twenty that are this project's,
+`src/` is `main.rs` and four modules. `Cargo.toml` names `tauri` 2.11.5,
 `tauri-plugin-dialog` 2.7.2, `notify` 8.2.0, `serde` 1.0.229 with its `derive`
 feature, `serde_json` 1.0.151 and `objc2-foundation` 0.3.2 for `NSError`,
 `NSFileManager`, `NSString` and `NSURL`, with `tauri-build` 2.6.3 under
-`[build-dependencies]` and **no dev-dependencies at all** — `serde_json` was one
-until the store made reading JSON the app's job rather than a test's. **Both of
+`[build-dependencies]` and **one dev-dependency, `md2pdf-core`**. **Both of
 those last two are already in `Cargo.lock` at their version by way of `tauri`,
 so neither adds a crate to the tree**, and that fact is what picked
 `objc2-foundation` over the `trash` crate, whose macOS implementation is the
 same `NSFileManager` call. There is no `target.'cfg(...)'` table: this binary is
 macOS only by construction and `src/main.rs` says so. **`md2pdf-core` is a
-registry dependency at `"0.4"`** since `mpdf-011` Phase 3 published it, a `{ git, rev }`
-table staying the seam for any publish Letur cannot wait for. A patch lands with no
+registry dependency at `"0.5"`, and `project/` is what ships it**: here it is the suite's
+alone since `mpdf-003` Phase 34, so shipped code that names the engine past
+`project/src/engine.rs` does not build. A `{ git, rev }`
+table stays the seam for any publish Letur cannot wait for. A patch lands with no
 commit here — that spec's OQ-5, and what its reopening condition watches — and a minor,
 `0.x`'s breaking release, takes one. Its diagram renderer `merman` sets a Rust 1.95 floor
 and links three of the binary's four MPL-2.0 crates. **This crate owns its
@@ -134,15 +136,9 @@ subdirectory is embedded with no configuration at all, and `.mjs` is served as
 must not be under `dist/`**: placed there they would put 824 KB no runtime reads
 into the shipped binary. `app/tsconfig.json` and `app/typecheck.mjs` sit beside
 them and are read by nothing the app builds — what they are for is
-`rules/desktop-panes.md`. **`app/package.json` and `app/bun.lock` sit there too, and
-they are this crate's first node manifest**: they pin `playwright` 1.62.1 for
-`app/harness/`, and no build reads either. `withGlobalTauri`'s "one Cargo build, no
-node toolchain" is a claim about the *build* and is unchanged by them — a contributor
-who never drives the page installs nothing, and the browser binaries are a
-`playwright install` run once by one who does. They sit under `app/` rather than at
-the workspace root because the workspace is Cargo's and nothing outside this crate
-reads them; `node_modules/` and the scratch directory `app/.harness/` are gitignored,
-the second for the same reason `app/types/` is not under `dist/`.
+`rules/desktop-panes.md`. **`app/package.json` and `app/bun.lock` sit there too**: they
+pin `playwright` 1.62.1 for `app/harness/`, and no build reads either. `node_modules/`
+and the scratch directory `app/.harness/` are gitignored.
 **The rules are a second crate, `project/` (`letur-project`), and `app` takes it
 by path** — `ltr-001` Phase 1, so the web session answers this window through the
 same code. It holds what `document.rs`, `preview.rs` and `remote.rs` *decide*: the
@@ -153,7 +149,9 @@ the `Web` state of the images fetched by URL. It reaches every file through
 folder and `project/src/files.rs:MemFiles` over a map. **Nothing in it touches a
 file, reads a clock or starts a thread**, and `project/clippy.toml` enumerates
 what that means — every `std::fs` function and `std::fs::File`, the `Path`
-methods that stat, `Instant::now`, `SystemTime::now`, `thread::spawn` and `mpsc` —
+methods that stat, `Instant::now`, `SystemTime::now`, `thread::spawn` and `mpsc`,
+and the engine's seven public functions, allowed in
+`project/src/engine.rs:in_process` alone —
 which `cargo clippy -p letur-project -- -D clippy::disallowed_methods -D
 clippy::disallowed_types` holds; `cargo build -p letur-project --target
 wasm32-unknown-unknown` holds the rest. So the clock is a `Timer` the host hands
@@ -187,11 +185,12 @@ behind `[features]`' `driven = ["dep:tauri-plugin-wdio-webdriver"]`, and
 applied to a method call — so a `#[cfg(feature = "driven")]` rebinding can add
 the plugin and nothing else moves. `cargo tree -p letur -e normal` names the
 crate **zero** times and once under `--features driven`, and
-`app/driver/drive.mjs` is the only thing that asks for it. **Not
-`[target.'cfg(debug_assertions)'.dependencies]`**, which WebdriverIO's own setup
-page prescribes and which selects nothing — cargo says so in as many words — so
-under the documented form the crate is compiled and linked into a *release* build
-and only `init()` is gated.
+`app/driver/drive.mjs` is the only thing that asks for it. `app/Cargo.toml` says why
+it is not a `cfg(debug_assertions)` dependency.
+
+**The build refuses `panic = "abort"`**: `main.rs` carries one `compile_error!`, since the
+converter's guard needs a panic that unwinds and Cargo ignores that setting for tests, so
+the suite would pass over an app that closes on a crash.
 
 **No capability goes with it, and the entry that looks required is a trap.** The
 plugin declares `COMMANDS: &[]` and `permissions = []` and exposes no IPC at all,
@@ -339,7 +338,7 @@ answer, `Some(sections)` when they do not and the master names any, `None`
 otherwise — and on `None` the caller keeps the list it had, which is what stops a
 transient out-of-dialect edit from dropping the images the app knows about.
 **The middle branch is why the sections are unconditional**: `section_paths`
-cannot fail where both shopping lists now fail with `Error::MissingSection` for a
+is never refused where both shopping lists now fail with `Error::MissingSection` for a
 section that does not exist yet, and `Preview::compile` replaces the list only
 when it is `Some` — so without it the list would stay empty, `classify` would
 drop the section's creation event, and the window would never recover. It
@@ -347,13 +346,11 @@ drop the section's creation event, and the window would never recover. It
 figures until the section returns: a deliberate trade, since recovering the
 section beats watching figures through a window in which nothing compiles anyway.
 
-**`Render::sections` is that same list kept on its own, and its type is the
-claim.** A plain `Vec` where `assets` is an `Option`: `assets` is `None` exactly
-when the caller must keep the list it has, which is a sentence about a watch
-filter and not a thing the panel that reads this can draw. `section_paths`
-cannot fail, so an empty list is the answer rather than a failure to answer —
-and it is taken off the *text*, never off the read, so a master whose sections
-are missing from the disk still names them.
+**`Render::sections` is that same list kept on its own, an `Option` for one
+case**: `None` is a converter that crashed on the question, and the caller keeps the
+list it has. `section_paths` is never refused, so an empty list is an answer — and it
+is taken off the *text*, never off the read, so a master whose sections are missing
+from the disk still names them.
 
 **A file the document names makes two journeys through this app, and they are
 independent.** The bytes travel `read_sections_with` → `read_assets_with` →
@@ -372,7 +369,8 @@ there being no file to watch. A URL nobody has allowed is refused by `core`'s
 `Error::UnfetchedImage`, as it always was; `rules/desktop-compile.md` has the
 consent, the fetch and the line.
 
-The compile itself is `md2pdf_core::md_to_pdf_with_anchors`, and `Render` carries
+The compile itself is `Engine::pdf`, `md2pdf_core::md_to_pdf_with_anchors` behind
+the guard `rules/desktop-compile.md` describes, and `Render` carries
 its `anchors` beside the bytes. **They go the other way from `assets`**: a failed
 compile has none, because they describe the *page* where the asset list describes
 the text. `project/src/document.rs:Anchor` is `md2pdf_core::Anchor` again — the

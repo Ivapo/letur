@@ -175,7 +175,7 @@ phases:
     by: null
   - name: "Phase 34 — Letur takes md2pdf 0.5.0, and a crash in the converter is an error like any other"
     reviewed: 2026-12-30
-    shipped: null
+    shipped: 2026-12-30
     cut: null
     by: null
 
@@ -9677,6 +9677,38 @@ fault still being there.**
   the README, the indexes and the `shipped` date. **The push to `main` touches `web/` and
   `project/`, so it publishes the website**, on 0.5.0 and with the browser's crash still there.
   Building `ltr-001` Phase 5 next keeps that short.
+
+- **What the build measured**, 2026-12-30, against what this phase predicted:
+
+  | Predicted | Measured |
+  |---|---|
+  | 198 passed, 2 ignored (133, 12, 53) | the same |
+  | thirteen wrong fixes, each caught by the case named | thirteen of thirteen, by the case named |
+  | `Engine::default()` answering a crash: every clause that opens an example | ten of fourteen in each engine; (a), (b), (l) and (o) open none and pass |
+  | the web lock: 391 shared names, none differing | the same, after five moves |
+  | the module, 33.28 MB raw | 33,281,816 bytes, 282 under the prototype's |
+  | the module, 9.94 MB under `brotli -q 11` | **9,932,689 bytes, which rounds to 9.93: missed by 2,810** |
+  | `web/hero.mjs`: the two hero pictures and nothing else, then nothing | the same |
+  | the real window | eight clauses of eight; `projects.json`, `settings.json` and `sites.json` unchanged |
+  | four full rules files | condensed, and no cap raised |
+
+  **The miss**: the prediction was measured in a copy holding the prototype's door, and the
+  code that shipped is not the same text. What in it moved the compressed size was not
+  isolated.
+
+  **One test this phase does not touch fails now and then, and did before it**:
+  `an_external_write_to_the_file_in_the_pane_runs_the_rule`. It types, waits for the compile
+  and writes from outside, and past the 1.5 s autosave pause the buffer is clean, so there is
+  nothing to diverge from. Measured, every run past 1,500 ms failed and every run under it
+  passed. Alone the wait is some 840 ms on 0.4.0, on 0.5.0 and with the door alike; inside
+  the whole suite on a busy machine it reached 2,389 ms at `315e476`. **Case (a) first ran its
+  three converters in threads of its own and made that worse**, three failures in three
+  against one in three, so it runs them one after another, and the two suites then measure
+  alike. The old test is unchanged.
+
+  **The driver's first run ended before any clause**, `window['__TAURI__'].core` undefined on
+  its first call, at a load average of 10: the first call races the webview into being, as
+  Phase 27 saw. The same driver, unchanged, passed at a load of 5.
 
 <!--
 The review record is a sibling file, not a section: it lives at

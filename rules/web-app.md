@@ -25,7 +25,7 @@ covers: >
   the manifest that guards them, the module's size, and the
   build and deploy that publish it
 max_lines: 220
-generated: 2026-09-26
+generated: 2026-12-30
 ---
 
 # Web app
@@ -156,10 +156,13 @@ and the module has been built.
 
 **`web/Cargo.lock` was seeded from the published `md2pdf-cli`'s** before the new
 dependencies resolved, so every package the two share is at the CLI's version — 391
-names, none differing, on 2026-09-26, where 38 had. The engine's version alone is not
+names, none differing, on 2026-12-30. The engine's version alone is not
 the graph: Typst breaks lines with `icu_segmenter`'s compiled data. `web/Cargo.toml`
-takes `letur-project` by path and `serde_json`, and keeps its empty `[workspace]`, so
-the root workspace's gates are unchanged.
+takes `letur-project` by path and `serde_json`, **and names no engine of its own**
+(`mpdf-003` Phase 34): `project/Cargo.toml` does, and a call from here past its door does
+not build. It keeps its empty `[workspace]`, so the root workspace's gates are unchanged.
+**The guard behind that door catches nothing here**: the module is built with
+`panic = "abort"`, so a document that crashes the converter still traps the worker.
 
 **`web/check.mjs` is `ltr-001` Phase 2's exit gate**, bun over the `playwright`
 `web/package.json` pins at `app/package.json`'s version, one engine per process
@@ -186,8 +189,8 @@ background from it up, and the keyboard reaching every link with an outline at e
 stop — `Alt+Tab` in WebKit, whose macOS default skips links; and no uncaught page
 error, counted by listeners installed with `addInitScript`. **Its status reads are
 polled from Node**: `waitForFunction` takes an async predicate's promise for truthy and
-passes at once. **Run 2026-09-26: every clause passes in Chromium and in WebKit**, with
-`md2pdf` 0.4.0.
+passes at once. **Run 2026-12-30: every clause passes in Chromium and in WebKit**, with
+`md2pdf` 0.5.0.
 
 **`web/hero.mjs` captures the window the landing page shows** (`mpdf-006` Phase 6). It
 assembles and serves the site, opens `app/#example=caption-image` in Chromium at 1280 ×
@@ -208,11 +211,12 @@ launch in one process hangs, for an author to approve.
 
 ## The module, and what it costs
 
-`web/pkg/letur_web_bg.wasm` is **33,239,606 bytes** raw and **9,922,721** under
-`brotli -q 11`, measured 2026-09-26 on rustc 1.97.1 and wasm-pack 0.14.0, beside the
-commit before `ltr-001` Phase 2 rebuilt the same day on the same toolchain —
-33,165,169 and 9,900,913, which reproduced `rules/web-demo.md`'s last record exactly:
-**+74,437 raw, +21,808 over the wire**, the session, `letur-project` and `serde_json`.
+`web/pkg/letur_web_bg.wasm` is **33,281,816 bytes** raw and **9,932,689** under
+`brotli -q 11`, measured 2026-12-30 with `md2pdf-core` 0.5.0 on rustc 1.97.1 and wasm-pack
+0.14.0. **It is a local build's figure and compares with a local build only**: the
+website's module comes from CI, and the two machines differ by more than a phase does.
+The session, `letur-project` and `serde_json` were +74,437 raw and +21,808 over the wire
+of it at `ltr-001` Phase 2.
 The release profile is `web/Cargo.toml`'s — size over speed. The record is the
 requirement, never a ceiling. **The price moved rather than grew**: the landing page no
 longer pays it; a visitor pays it when they choose to write.

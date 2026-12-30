@@ -4,6 +4,7 @@ sources:
   - app/src/document.rs
   - app/src/preview.rs
   - project/src/document.rs
+  - project/src/engine.rs
   - project/src/files.rs
 covers: >
   the project the desktop app opens: the root the opened file climbs one level
@@ -25,7 +26,7 @@ covers: >
   facts this app remembers about a folder and where it refuses to keep them, and
   the second file beside them for the fact that is about no folder at all
 max_lines: 225
-generated: 2026-09-22
+generated: 2026-12-30
 ---
 
 # The desktop app's project
@@ -38,7 +39,7 @@ the file under that folder which compiles, and the list of everything in it.
 
 **The opened file's parent is where the search starts, not where it stops.**
 `app/src/document.rs:project_root` reads every `.md` directly in that parent's
-own parent and asks `md2pdf_core::section_paths` whether any names the opened
+own parent and asks `Engine::section_paths` whether any names the opened
 file; one that does makes the grandparent the root. **One level is a cap, chosen
 rather than derived** — climbing further means reading markdown above the project
 to guess where the project is, and this app has never opened a file the author
@@ -47,21 +48,28 @@ test rather than left as a defect: a section two directories below its master
 roots below the master, recoverable only by opening the master. A parent with no
 parent and a grandparent that will not `read_dir` are both *no candidate*, so the
 root is `watch::root`'s answer unchanged, which is every single-file document.
+**A master the converter crashes on is passed over the same way**, so its section opens
+alone, *current*, rooted at its own folder; opening the master says the sentence.
 
-`project/src/document.rs:masters` is every `.md` **directly in** the root whose
-text names a section, over `Files`, and `discover_main` resolves them: one is main whatever the
-author opened, none makes the opened file main, several take the opened file when
-it is one of them and the byte-wise first when it is not. **It does not recurse,
-and that is a property rather than a preference**: `emit::landed_path` refuses a
-marker climbing out of the document's folder, so a section always sits at or
+`project/src/document.rs:masters` is every `.md` **directly in** the root whose text
+names a section, over `Files`, and `discover_main` resolves them: one is main whatever
+the author opened but for the exception below, none makes the opened file main, several
+take the opened file when it is one of them and the byte-wise first when it is not. **It
+does not recurse, and that is a property rather than a preference**: `emit::landed_path`
+refuses a marker climbing out of the document's folder, so a section always sits at or
 below its master and a master is never below its own sections — the climb answers
-"above", this answers "at", and below is another project's. Recursion got it
-wrong in the window, which is what `samples/` is in the suite to catch: a
-single-file document sits there beside the whole `showcase/` project, and
-`showcase/showcase.md` was taken for the one master of `samples/`. **It never leaves the main
-unset** — an empty pane is a worse answer than a guess the panel marks and the
-author corrects in one action, and alphabetical claims that the same folder opens
-the same way twice rather than claiming which is right.
+"above", this answers "at", and below is another project's. Recursion got it wrong in
+the window, which is what `samples/` is in the suite to catch: a single-file document
+sits there beside the whole `showcase/` project, and `showcase/showcase.md` was taken
+for the one master of `samples/`. **It never leaves the main unset** — an empty pane is
+a worse answer than a guess the panel marks and the author corrects in one action, and
+alphabetical claims that the same folder opens the same way twice rather than claiming
+which is right.
+
+**The exception is a file the converter crashes on, when it is the one the author
+opened**, `mpdf-003` Phase 34. `masters` passes over it, so a sound master beside it would
+take the pane in silence. It is the main when it is a `.md` directly in the root and no
+master that answers names it; a section that crashes opens its master, wherever it sits.
 
 **The file that compiles and the file that is edited are two.** `Preview::main`
 is what `document::render_project` compiles — its text, its directory, every path
@@ -117,17 +125,13 @@ compiles of one tree. **The walk obeys the confinement rule**: a link resolving
 outside the canonical root contributes nothing and is not descended into, and a
 directory already visited is not visited twice.
 
-**The walk and the four callers ask one question, and that is a correction.**
-`app/src/document.rs:confined` is the whole rule — resolve the path, require its
-target under the resolved root — and `Session::set_main`, `Session::set_edited`,
-`document::asset_bytes` and `Disk::save_as` all go through it, as `Files::holds`. They used to ask something
-stricter, that `document::relative` answer the same root-relative spelling back,
-and stricter was wrong in one direction: `descend` lists a link under its **own**
-name, so a `cover.jpg` pointing at `figures/cover.jpg` *inside* the project was a
-row the panel offered and every command refused, while the compile rendered it.
-The path `confined` answers with is the join and not the resolution, so a read, a
-write and a title go through the link the author made rather than behind it, and
-`Preview::status` spells it with `document::spell` exactly as the row is spelled.
+**The walk and the four callers ask one question.** `app/src/document.rs:confined` is
+the whole rule — resolve the path, require its target under the resolved root — and
+`Session::set_main`, `Session::set_edited`, `document::asset_bytes` and `Disk::save_as`
+all go through it, as `Files::holds`, so a link inside the project is a row every
+command accepts. The path `confined` answers with is the join and not the resolution, so
+a read, a write and a title go through the link the author made rather than behind it,
+and `Preview::status` spells it with `document::spell` exactly as the row is spelled.
 
 **`Preview::save_as` asks it *after* its own write and not before**, which the rule's
 opening `is_file` forces: a `Save as…` names a file that does not exist yet, so asked
@@ -180,7 +184,8 @@ failure *"cannot create <folder>: <reason>"*. A write that fails after the folde
 is made takes it back — the file it made, then `remove_dir`, which cannot take
 what the author put there. The starter's shape is four facts of `md2pdf-core`'s
 `parse`: a comment is a whole line, so each key's choices sit above it; an empty
-value is the key absent; `columns` follows the template, so it is a comment; and
+value is the key absent; `columns` follows the template and a `contents` depth is an
+error under `article`, so both are comments; and
 the title and today's date are filled in, so the first page has a title block.
 **The copy of the defaults will drift** from `Frontmatter::default`; a test
 comparing them was declined on 2026-10-21 for the engine supplying the header
@@ -229,12 +234,9 @@ machine is discovered again.
 directory, and `read_appearance`/`write_appearance` mirror the three above — the
 same forgiving read, the same reported write. **It holds what is about no folder at
 all**, the appearance the window wears, so it is keyed by nothing. **A second file
-and not a member of the first**, and the reason is checkable rather than aesthetic:
-`Store` is a `BTreeMap<String, String>` and `read_store` swallows a parse failure,
-so an object with a member beside the mains would make every `projects.json`
-already on disk malformed — and malformed means forgotten. Every author's
-remembered main would have been dropped, silently, by the upgrade that put a toggle
-in the footer, and `document.rs:writing_the_appearance_does_not_touch_the_store` is
+and not a member of the first**: `read_store` swallows a parse failure, so another
+shape would make every `projects.json` already on disk malformed, which means
+forgotten, and `document.rs:writing_the_appearance_does_not_touch_the_store` is
 what holds that as bytes rather than as intent.
 
 `app/src/document.rs:sites_file` names the third, `sites.json`, beside the other

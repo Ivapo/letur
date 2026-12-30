@@ -7,10 +7,12 @@ sources:
   - app/src/remote.rs
   - project/src/preview.rs
   - project/src/document.rs
+  - project/src/engine.rs
   - project/src/remote.rs
 covers: >
   the desktop app's compile: the watch loop and its two debounces, the compile's
-  three steps and the two guards on its answer, the state the loop writes and the
+  three steps and the two guards on its answer, the one door to the converter and
+  the crash it turns into an error, the state the loop writes and the
   four states it reports, the rule an external change runs, and the images
   fetched by URL — the sites allowed and where they are kept, the one place a
   fetch is claimed, the settle, the worker, and the line that says what is on its
@@ -20,7 +22,7 @@ max_lines: 300
 # That file was at 730/730 and its own frontmatter named this seam — the watch
 # loop and the compile — as where the next phase needing room would cut. This is
 # that cut, and the fetch is what needed the room.
-generated: 2026-09-22
+generated: 2026-12-30
 ---
 
 # Desktop compile
@@ -82,17 +84,9 @@ figure named before it exists has no real path to resolve.
 **There are two intervals here, and each is measured against a different thing**; a third, for the write, is `rules/desktop-autosave.md`'s.
 `app/src/watch.rs:DEBOUNCE` is 100 ms, margin over FSEvents' own batching —
 twenty saves under each of three write strategies, tabulated in its own doc
-comment. `app/src/watch.rs:TYPING_DEBOUNCE` is 300 ms, and it is not protecting
-the compile: twenty compiles of each sample through the pane's path put the warm
-median at 1.5 ms and 0.6 ms, against 24.6 ms and 12.5 ms for the first compile of
-a process, which the app pays at the open. **Both samples are single files**, and
-a project of 800 sections is 23.9 ms warm against `md2pdf-core` 0.1.3 — an order
-of magnitude under the interval where an article is two, the crossover past it at
-some 2.5 MB of markdown, and `mpdf-003`'s OQ-14 holds the tables. It is set to
-the pause between phrases rather than the gap between keystrokes, because a
-redraw moves the reader — narrowed but not removed by the anchor, which returns
-them to the top of the section they are in. `app/src/watch.rs:Debounce` takes the time as a parameter, so both tests
-need no clock and cannot flake.
+comment. `app/src/watch.rs:TYPING_DEBOUNCE` is 300 ms, the pause between phrases, because
+a redraw moves the reader; a warm compile is an order of magnitude under it (`mpdf-003`
+OQ-14). `app/src/watch.rs:Debounce` takes the time as a parameter, so its tests need no clock.
 
 `app/src/watch.rs:settle` is the thread both intervals run on: it folds a stream
 into one call per quiet interval, accumulating what arrived. `app/src/watch.rs:start`
@@ -127,6 +121,18 @@ writers being followed by a compile. **`Preview::open` carries `started` and lev
 `landed` to it** — *an Open discards every answer in flight* — where the zeroes `revision`
 and `reloaded` take would let an orphan land and freeze the window. Two renders can now
 overlap, doubling peak cost for that span; OQ-14 holds the measurements.
+
+**Every question to the converter goes through one door**, `mpdf-003` Phase 34:
+`project/src/engine.rs:Engine`, a `Copy` function pointer with four methods, held by
+`Preview`, carried across `Preview::open` and handed to each `Compile`. **The guard is
+inside it, round each question**, and so inside every lock: a panic in the engine or below
+it is a `Failed` whose sentence is `CRASHED`, and no lock is poisoned. **From there it takes
+a compile error's path**: the page is kept, the state is *stale* or *failed*, an export is
+refused, a save writes, the serial orders it. No panic text reaches the window; Rust's own
+hook prints it to standard error. When `section_paths` crashed, `Render::sections` is `None`
+and the panel keeps the list it had — none, for a project that crashes as it is opened, so
+nothing is marked missing until a compile answers. **It does not hold** a stack overflow,
+which kills the process, a conversion that never ends, or a panic in Letur's own code.
 
 ## The state
 
@@ -189,22 +195,18 @@ path that draws**, so following the caret needs no command of its own. Like the
 compile time, they are replaced on a success and kept on a failure, so they always
 describe the page on screen rather than the last attempt at one.
 
-**`entries`, `main` and `edited` ride with them and for their reason**, the
-status being already fetched on the path that draws, so the panel costs no command
-of its own. `entries` is put together here and **reads nothing off the disk**:
-`Preview::tree` is the walk, refreshed at an open and a `Tree` event and never in
-`status()`, which the page calls on every render, and the marked-missing rows come
-off `Preview::sections`, which every compile assigns from the master's text. Both
-paths are root-relative so the page can match them to a row, and **`edited` rides
-because the page cannot derive it from `main`** — they are equal at every open and
-differ from the first click. It is spelled with `document::spell` and not
-`document::relative`, a `canonicalize` here being two syscalls in front of every
-render. **It is root-relative and can be nothing else**, which is a property of
-where the pane may go rather than of this function: `Preview::edited_relative` held
-an absolute fallback for the one release `Save as…` could put the pane outside the
-root, and `mpdf-003` Phase 19 removed the state instead — every path that moves the
-pane keeps it under the root, so `spell` cannot decline and a fallback nothing could
-test is not kept as insurance.
+**`entries`, `main` and `edited` ride with them and for their reason**, the status being
+already fetched on the path that draws, so the panel costs no command of its own.
+`entries` is put together here and **reads nothing off the disk**: `Preview::tree` is
+the walk, refreshed at an open and a `Tree` event and never in `status()`, which the
+page calls on every render, and the marked-missing rows come off `Preview::sections`,
+which every compile assigns from the master's text unless the converter crashed before
+it could say. Both paths are root-relative so the page can match them to a row, and
+**`edited` rides because the page cannot derive it from `main`** — they are equal at
+every open and differ from the first click. It is spelled with `document::spell` and not
+`document::relative`, a `canonicalize` here being two syscalls in front of every render.
+**It is root-relative and can be nothing else**: every path that moves the pane keeps it
+under the root, so `spell` cannot decline.
 
 ## The rule an external change runs
 
