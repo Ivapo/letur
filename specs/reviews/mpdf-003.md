@@ -2,6 +2,28 @@
 
 Append-only. One heading per round, newest first.
 
+### After round 61 — Phase 34 only — 2026-12-30 — the author, measured in a copy, no new round
+
+The tries that waited for the machine. **None changes what the phase builds; one filled a hole
+in a gate case.** The drafting session's prototype on `7e673f0`, changed to what the phase
+says:
+
+- **Gate item 3 holds.** `cargo check -p letur` passes with the engine a dev-dependency.
+  With one `md2pdf_core::section_paths` put in `project_root`, `cargo build -p letur` fails:
+  *cannot find module or crate `md2pdf_core`*. With `panic = "abort"` in the root release
+  profile, `cargo check --release -p letur` fails on the `compile_error!` while `--tests`
+  passes; without it, release passes.
+- **Four wrong fixes for the opened crashing file, and one passed**: dropping *directly in the
+  root* and keeping *no master names it*. Gate (g) gained a crashing file in a folder below
+  that no master names, and its row; run again, all four fail. Only the browser reaches that
+  case, since the desktop's climb takes the root from a master that names the file.
+- **The whole suite passes** with the rule in place: 132, 12 and 50, the prototype's two tests
+  in `app` and one here in `project`.
+- **The module, local**: 33,239,790 raw and 9,925,904 under brotli for `7e673f0` on 0.4.0;
+  33,282,098 and 9,935,499 with 0.5.0 and the door. The spec carries both.
+- **`web/src/lib.rs:Session::open_document` calls `discover_main` too** and has to pass the
+  `Engine`; the web build says so, and the scope now names it.
+
 ### Round 61 — Phase 34 only — 2026-12-30 — the same reviewer, resumed — **READY (converged)**
 
 Zero blocking. The `assets` clause, its assertion and its row are gone, and nothing about

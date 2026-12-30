@@ -9457,7 +9457,7 @@ fault still being there.**
   - `project/src/document.rs`: `render_with`, `render_project`, `read_sections_with`,
     `read_assets_with`, `masters` and `discover_main` take the `Engine`.
     `app/src/document.rs`: `project_root` and `discover_main` do too, and `Session::open`
-    passes the `Preview`'s.
+    passes the `Preview`'s, as `web/src/lib.rs:Session::open_document` does.
   - **The guard needs a panic that unwinds, and the build says so.** The root `Cargo.toml`
     sets no `panic` today, and Cargo ignores that setting for tests, so a later
     `panic = "abort"` would pass this whole suite and close the installed app again.
@@ -9602,13 +9602,15 @@ fault still being there.**
        what changes between them, so the serial does the dropping and not `Preview::current`.
        (g) `discover_main` over a `MemFiles`, the store the browser runs it on, with the
        reference: A crashes and B is a master, where opening A answers A, opening B or B's
-       section answers B, and the same with A named to sort after B; and a section that crashes
-       answers its master, **both in a folder below it and directly beside it**.
+       section answers B, and the same with A named to sort after B; a section that crashes
+       answers its master, **both in a folder below it and directly beside it**; and a file that crashes in
+       a folder below, which no master names, answers B.
      - `the_starter_compiles` also runs the starter with each of the five templates put in.
      - **The fault goes in at the `Engine`, not at Phase 22's `render` seam.** A render handed
        in there *replaces* the door, so it would test nothing, and `open` and `reload` never
        go through that seam.
-  2. **Each wrong fix fails, by the case named.** The first three were built and run.
+  2. **Each wrong fix fails, by the case named.** The first three were built and run by the
+     prototype, and the four about the opened file during the review.
 
      | The wrong fix | What catches it |
      |---|---|
@@ -9617,7 +9619,8 @@ fault still being there.**
      | a crash counts as a master | (a) the good file beside: the bad one is opened as main |
      | a crash is never a master, the opened file included | (a) and (g): opening A answers B |
      | an opened file that crashes is the main wherever it sits | (g): the section in a folder below |
-     | the same, for any file in the root, with no question whether a master names it | (g): the section beside its master |
+     | the same, without asking whether a master names it | (g): the section beside its master |
+     | the same, without asking whether it is in the root | (g): the file no master names |
      | `Preview::open` drops the `Engine` it was given | (a) with the faulty engine: no error |
      | `Engine::default()` answers a crash where a panic aborts | item 6: `web/check.mjs`, every clause that opens an example |
      | a new typing thread after each crash, nothing caught | (a) typing: no error is said |
@@ -9641,12 +9644,12 @@ fault still being there.**
   6. The web half still builds: `wasm-pack build --target web --release` in `web/`, then `bun
      web/check.mjs` and `--webkit`, 14 clauses each. They need `md2pdf` 0.5.0 on the `PATH`.
      **The module's size is recorded in `rules/web-app.md`, and passes or fails nothing.**
-     Predicted, for a local build: 33.28 MB raw and 9.93 MB under `brotli -q 11`, from
-     33,279,231 and 9,931,001 measured with 0.5.0 on `7e673f0` and no door. **Two figures are
-     not its baseline.** The 33,239,606 in `rules/web-app.md` was built before Phase 31 changed
-     `project/`. The website's module, built by CI from `7e673f0` on 0.4.0, is 33,096,351: CI
-     and a local machine differ by more than this phase changes, so a local build is compared
-     with a local build only, and the rule says which of the two its figure is.
+     Predicted, for a local build: **33.28 MB raw and 9.94 MB under `brotli -q 11`**, from
+     33,282,098 and 9,935,499 measured in a copy with 0.5.0 and the door; the same machine's
+     build of `7e673f0`, on 0.4.0, is 33,239,790 and 9,925,904. **The website's module is not
+     the baseline**: CI's build of the same commit is 33,096,351, and the two machines differ by
+     more than this phase changes. So a local build is compared with a local build only, and
+     the rule says which of the two its figure is.
   7. `bun web/hero.mjs`, after item 6's build: the two `web/hero-*.png` change and nothing else
      does, a second run changes nothing, and both are looked at: the header carries no status
      text, and the page beside the source is drawn.
