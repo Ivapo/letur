@@ -5,7 +5,7 @@ note: >
   A macOS desktop app that shows the PDF while you write: a Tauri window wraps
   the same core crate, watches the document and its images, and re-renders.
 status: accepted
-last_updated: 2026-12-07
+last_updated: 2026-12-30
 
 phases:
   - name: "Phase 1 — the window, and one compile on screen"
@@ -171,6 +171,11 @@ phases:
   - name: "Phase 33 — Option+Up and Option+Down move the line"
     reviewed: 2026-12-07
     shipped: 2026-12-08
+    cut: null
+    by: null
+  - name: "Phase 34 — Letur takes md2pdf 0.5.0, and a crash in the converter is an error like any other"
+    reviewed: null
+    shipped: null
     cut: null
     by: null
 
@@ -1501,6 +1506,15 @@ list to one item.
   that a mark and its item share one name. **Blocking Phase 27's harness clause 4**,
   which asserts the name. ~~Phase 27 is drafted with `Save a Copy…` and its review
   round settles the name.~~
+- **OQ-23** — What does the window say when the converter crashes? *(design call, the
+  author's — blocks Phase 34's build, not its review)*
+
+  Raised 2026-12-30 by Phase 34. It has to say three things: the converter failed on this
+  text, the author made no mistake, and the page is the last good one. **Proposed**: *the
+  converter crashed on this document. The fault is in the converter, not in what you wrote. If
+  a page is showing, it is the last good one.* A shorter one, *the converter crashed on this
+  document; the page is the last good one*, leaves the author to wonder what they did wrong,
+  and is false on a document that crashes as it is opened.
 
 ## 4. Implementation phases
 
@@ -9369,6 +9383,209 @@ below. **Not asked for, and left out on purpose**: duplicating a line, which VS 
 - **Commit plan.** The drafted phase lands first, on its own, ahead of review. Then one
   push, two commits: (1) the move branch, clause 34 and its three mutations; (2) the rule,
   the README, the indexes and the `shipped` date.
+
+### Phase 34 — Letur takes md2pdf 0.5.0, and a crash in the converter is an error like any other
+
+*Produces the observable: **yes**.* Today a document that makes the converter panic leaves
+the page frozen for good, or closes the app. After this phase the last good page stays
+beside the text, the author is told, and the next good text redraws it.
+
+Appended 2026-12-30, per §6.1. **Step 0 says decision**: what a crash is called, what the
+author is told, and that every call to the engine goes through one place. **Step 1 does not
+fire**: no shipped phase promised a behaviour for a panic. **Step 2 puts the desktop's half
+here and the browser's half in `ltr-001`**, and that is a split, stated openly. This spec's
+§1.1 says *"Not the browser build"*, and `ltr-001` §2 owns the worker, the module and what
+lives in it. The browser cannot catch a panic at all, so its half is a second module
+instance in the worker, which is that spec's subject: **`ltr-001` Phase 5, which needs this
+phase shipped first**. Until it ships, a crash in the browser is what it is today.
+
+**Two documents crash it**, under 0.4.0 and 0.5.0 alike, and both were reproduced here:
+
+| Name | The text, with escapes | Where it panics | Which calls panic |
+|---|---|---|---|
+| the reference | `- item\n- [note]:` followed by a backtick, `\n`, six spaces, `\n` | `pulldown-cmark` 0.13.4, `parse.rs` | all four below |
+| the diagram | a `mermaid` fence holding `erDiagram`, `A \|\|--o{ B : has` and `A {\u{a0}string name }` | `merman-core` 0.8.0-alpha.6, `er.rs` | all but `section_paths` |
+
+Both faults are other libraries', and `core` has no panic of its own that an author can
+reach on purpose: its `expect`s state invariants. **So the phase must not rest on either
+fault still being there.**
+
+- **What 0.5.0 changes here, measured 2026-12-30 in a copy:**
+  - The whole suite passes with no edit but the version: 191 passed, 2 ignored. No public item
+    or `Error` variant changed.
+  - **The landing page does not change.** The twelve generated blocks and the three error
+    sentences hold, and the nine PDFs are byte-identical, so `web/pages/pages.json` and its
+    nine pictures are too. `bun web/hero.mjs` remakes all ten files byte for byte.
+  - The two `web/hero-*.png` do come out different, **and not because of 0.5.0**: the 0.4.0
+    module draws the same new files. The committed ones are older than the window they show.
+  - The fonts under the engine's `assets/` did not change, so `web/fonts/` stays.
+
+- **Scope:**
+
+  **The versions.** `md2pdf-core = "0.5"` in `project/Cargo.toml`. In `app/Cargo.toml` the
+  line **moves to a new `[dev-dependencies]`**, and in `web/Cargo.toml` it **goes**: with
+  the door below, neither crate's shipped code names the engine. Root `Cargo.lock` takes
+  `cargo update -p md2pdf-core --precise 0.5.0`; `web/Cargo.lock` is seeded again from the
+  published `md2pdf-cli` 0.5.0's (391 shared packages, none different, which is what
+  `web/check.mjs:pinned` asks). Also `README.md`'s `cargo install … --version 0.4.0`, and
+  the comments in `app/Cargo.toml` and `.github/workflows/pages.yml` that quote `"0.4"`.
+  **These stay**: the font provenance in `web/assemble.sh` and `rules/web-demo.md`, and
+  every sentence that tells what 0.3 or 0.4.0 did.
+
+  **`project/src/engine.rs`, new: the one door.** `Engine`, a `Copy` value around a function
+  from one question to one answer, with four methods: `section_paths`, `image_paths`,
+  `bibliography_path` and `pdf`. Each returns `Result<_, Failed>`, where `Failed` carries
+  the sentence, the URL when the engine's error was `UnfetchedImage`, and whether it was a
+  crash. **The guard is inside the door, round every question**:
+  `catch_unwind(AssertUnwindSafe(…))`, and a caught panic is `Failed` with the sentence.
+  `AssertUnwindSafe` is honest because a question only borrows its input and the answer is
+  dropped with the panic.
+  - `Engine::default()` asks `md2pdf-core` in this process. `Preview` holds the `Engine`,
+    carries it across `Preview::open` as it does the timer, and hands it to `Compile`, so
+    every path has it: typing, open, set main, a change from outside, the fetch worker.
+  - `project/src/document.rs`: `render_with`, `render_project`, `read_sections_with`,
+    `read_assets_with`, `masters` and `discover_main` take the `Engine`.
+    `app/src/document.rs`: `project_root` and `discover_main` do too, and `Session::open`
+    passes the `Preview`'s.
+  - **The catch is inside every lock**, since the door is called under them. No lock is
+    poisoned, and none is cleared.
+
+  **A call past the door does not build.** In `app` and `web` the engine is not a dependency
+  of the shipped code, so the compiler refuses. In `project`, `clippy.toml`'s
+  `disallowed-methods` gains the engine's seven public functions, under the command
+  `rules/desktop.md` already names, with one `allow` on the door's own function.
+
+  **A crash takes the path a compile error takes.** `Preview::absorb` gets an `Err` as it
+  does today: `stale` or `failed`, the sentence in `#error`, the page dimmed,
+  `Preview::exportable` refusing. No new `Status` field, no change in `app/dist/`. **A file
+  beside the opened one that crashes is not a master**, as one with an error is not.
+  **`Render::sections` becomes an `Option`**, as `assets` is: `section_paths` could not fail
+  before, and an empty list after a crash would take the section marks off the panel.
+
+  **The sentence** (OQ-23), one constant, `CRASHED`, in the new file:
+
+  > the converter crashed on this document. The fault is in the converter, not in what you
+  > wrote. If a page is showing, it is the last good one.
+
+  The *if* is needed: a document that crashes as it is opened has no page. **No panic text
+  and no path in it.** The panic's own message goes where Rust's hook puts it, standard
+  error, which a developer running the binary sees and an author never does.
+
+  **The New Project starter**, `app/src/document.rs:starter`:
+
+  ```
+  # article | press-release | book | novel | thesis
+  template: article
+  # 1 | 2; left out, it follows the template
+  # columns: 1
+  # spaced | indented
+  paragraphs: spaced
+  # none | 1 to 6; a depth needs book, novel or thesis
+  # contents: none
+  ```
+
+  `contents` is a commented line as `columns` is, because a depth under `article` is an
+  error. Tried with the 0.5.0 CLI: it compiles under all five templates, and under
+  `article` the page is byte-identical to one without the new lines.
+
+  **`README.md`'s "Every PDF changes" after an engine bump** is false of this one and is
+  reworded: *may* change, and `web/check.mjs` says which.
+
+- **What a prototype showed**, 2026-12-30, 0.5.0, both documents and a converter with a
+  fault of its own:
+  - Typing, open, a new launch, set main, a change from outside, a good file beside a bad
+    one, a section of the main, and the fetch worker's compile: the error is said, the page
+    is the same bytes, Export is refused, Save writes, and the text put right redraws.
+  - **The next page is the same bytes as a fresh start's.** After forty caught crashes, the
+    showcase and a second document hash equal to a process that never crashed. **What that
+    does not show**: both documents panic before Typst runs. A panic inside Typst was not
+    tried, because no input is known that makes one. `comemo`'s locks do not poison; a few
+    of Typst's own (`typst-utils`, `typst-syntax`) are `std`'s and would, and every later
+    compile would then answer the sentence until a relaunch. The app would still stand.
+  - The guard costs nothing measurable: the showcase takes 6.5 ms with it and 6.4 ms without.
+  - **A serial needs no new rule.** A crash lands as an `Err` under its own serial, so an
+    older render that finishes later is dropped by `absorb`'s first test, as today.
+
+- **What the guard hides from a developer.** A broken `expect` in the engine used to stop a
+  test or the app, and now reads as a sentence. Two things keep it visible: the hook still
+  prints file and line, and the tests that call `md2pdf-core` directly are not guarded.
+  **Only the engine is guarded**: a panic in Letur's own code still stops the app.
+
+- **Outside this phase, and stated:**
+  - **A stack overflow is not a panic and kills the process.** 2,000 nested `\sqrt{` do it on
+    a compile thread; 200 compile. Containing it needs another process, not a guard.
+  - **A conversion that takes minutes** (5,000 nested `>` ran past 30 s) is not a crash. The
+    window lives; the page waits.
+  - Either library's fault, which is a spec in `Ivapo/md2pdf`. The browser's half, above.
+    `tests/fixtures/samples/`, frozen on purpose. Remaking the hero pictures.
+
+- **Exit gate:**
+
+  1. `cargo test --workspace` passes with **197 passed and 2 ignored** (133, 12 and 52; it is
+     130, 12 and 49 today). The two documents are constants with escapes, not files, since a
+     non-breaking space and trailing spaces do not survive an editor.
+     - **In `app/src/preview.rs`, three.** (a) *Every way in*, for the reference, the diagram
+       and a **faulty engine**, one that panics on text or on a file holding a marker word and
+       otherwise answers as the real one: typing; a change from outside; open; a new `Session`
+       over the same store; a good file beside a bad one, where the good one is its own main
+       and `current`; set main; a section in the pane. After each: `error` is exactly the
+       sentence, the page's bytes are the ones before, `exportable` refuses, `save` writes,
+       and the text put right is `current` and exports. (b) *The fetch worker*: the fetched
+       bytes carry the marker, so the compile that panics is the worker's own. (c) *The quit*:
+       after a crash, an unsaved edit and `Session::flush` put the text on the disk.
+     - **In `project`, three.** (d) A faulty engine answers the sentence from each of the four
+       methods, and the sentence holds no `panicked`, no `.rs` and no `/`. (e) An engine that
+       fails **only** on `section_paths` makes `render_project` answer the sentence, not a
+       missing-section error, and the panel keeps its section marks. (f) A crash that lands
+       after a newer page is dropped, and a good render older than a crash is too.
+     - `the_starter_compiles` also runs the starter with each of the five templates put in.
+     - **The fault goes in at the `Engine`, not at Phase 22's `render` seam.** A render handed
+       in there *replaces* the door, so it would test nothing, and `open` and `reload` never
+       go through that seam.
+  2. **Each wrong fix fails, by the case named.** The first three were built and run.
+
+     | The wrong fix | What catches it |
+     |---|---|
+     | a guard round `md_to_pdf_with_anchors` only | (a) typing the reference: still `current`, revision 1, no error |
+     | a guard round `Compile::render` only | (a) open: `project_root` panics |
+     | a crash counts as a master | (a) the good file beside: the bad one is opened as main |
+     | a new typing thread after each crash, nothing caught | (a) typing: no error is said |
+     | clearing the lock's poison instead of catching | (a) open: it never answers |
+     | a crash in `section_paths` read as "no sections" | (e) |
+     | the panic's text put in the sentence | (d) |
+
+  3. `cargo clippy -p letur-project -- -D clippy::disallowed_methods -D
+     clippy::disallowed_types` passes, and fails when one `engine.` call in `document.rs` is
+     turned into `md2pdf_core::`. `cargo build -p letur` fails when `project_root` is.
+  4. `bun app/typecheck.mjs`, and `bun app/harness/checks.mjs` in both engines, pass unchanged.
+  5. **The real window.** `app/driver/drive.mjs` gains clause 7, on a scratch folder of its
+     own: with each document, type it, then open a file that holds it, then have the script
+     write it into the open file. After each, `status` answers with the sentence, the process
+     is alive, and good text brings the page back. **It opens a window on the author's
+     screen, so the build asks before running it**, and runs it serially.
+  6. The web half still builds: `wasm-pack build --target web --release` in `web/`, then `bun
+     web/check.mjs` and `--webkit`, 14 clauses each. They need `md2pdf` 0.5.0 on the `PATH`.
+     **Predicted module: 33.28 MB raw, 9.93 MB under `brotli -q 11`** (33,279,231 and
+     9,931,001 with 0.5.0 and no door; 33,239,606 and 9,922,721 on 0.4.0).
+  7. `git status` is clean after the gate.
+
+- **Close-out.** Margins are body lines against `max_lines`, counted 2026-12-30.
+  - **`rules/desktop-compile.md`, 300 of 300**: the door, the guard inside the locks, what a
+    crash is. The subject is this file's, and **nothing fits**: the plan condenses or raises
+    the cap, and says which.
+  - **`rules/desktop.md`, 600 of 600**: the engine at `"0.5"`, *"no dev-dependencies at all"*
+    which becomes one, the lint's longer list, the counts of modules and tests.
+  - **`rules/desktop-project.md`, 225 of 225**: the starter, and `project_root`'s crash rule.
+  - **`rules/web-app.md`, 199 of 220**: the version, the module's size, no direct dependency.
+  - `rules/web-demo.md`: none, its two mentions are history. `README.md` as in the scope.
+    `specs/INDEX.md` and `rules/INDEX.md` regenerated. No `CLAUDE.md` change.
+
+- **Commit plan.** The drafted phase lands first, on its own, ahead of review. Then one push,
+  four commits: (1) 0.5.0, the locks and the version mentions; (2) the door, its lint and its
+  tests; (3) the starter; (4) the driver's clause, the rules, the README, the indexes and the
+  `shipped` date. **The push to `main` touches `web/` and `project/`, so it publishes the
+  website**, on 0.5.0 and with the browser's crash still there. Building `ltr-001` Phase 5
+  next keeps that short.
 
 <!--
 The review record is a sibling file, not a section: it lives at
