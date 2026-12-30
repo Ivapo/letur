@@ -3315,6 +3315,9 @@ mod tests {
         ] {
             let (root, store) = showcase_in(name);
             let (mut session, compiles) = counted_with(store);
+            // The rule needs an unsaved pane, and on a busy machine the write
+            // below can land after the autosave has saved it.
+            session.autosave_interval = Duration::from_secs(60);
             session.open(root.join("showcase.md")).unwrap();
             assert_eq!(wait_for(&compiles, 1), 1);
 
