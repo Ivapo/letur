@@ -777,7 +777,7 @@ refused. The project is in that instance's memory only.
 
   4. The other 14 clauses pass unchanged in both, clause (c)'s byte comparison among them: an
      answer that crossed two instances is still the CLI's bytes.
-  5. `cargo test --workspace`: **200 passed**, three more than `mpdf-003` Phase 34 leaves. A
+  5. `cargo test --workspace`: **201 passed**, three more than `mpdf-003` Phase 34 leaves. A
      question and an answer of each kind survive `wire`; a cut-short answer reads as a crash;
      `serve` on the showcase answers the engine's own bytes.
   6. **Predictions**: the module within 10 KB of 33,284,799 bytes raw and 9,934,626 under

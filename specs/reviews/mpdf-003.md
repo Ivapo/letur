@@ -2,6 +2,71 @@
 
 Append-only. One heading per round, newest first.
 
+### Round 61 — Phase 34 only — 2026-12-30 — the same reviewer, resumed — **READY (converged)**
+
+Zero blocking. The `assets` clause, its assertion and its row are gone, and nothing about
+`assets` is left but the true comparison. By reading, each of the twelve rows of the wrong-fix
+table fails by the case it names, and nothing in `ltr-001` Phase 5 becomes false. For that
+phase's own round: its *"199 of 220"* for `rules/web-app.md` will be old once this phase edits
+the file, and its size prediction holds for a local build only.
+
+### Round 60 — Phase 34 only — 2026-12-30 — the same reviewer, resumed — **NOT READY**
+
+The round-59 blocker was resolved: the reviewer walked `discover_main` over ten combinations of
+opened and crashing file, and each has one answer. **One new blocker, and round 59 made it**:
+its finding that a `section_paths` crash could leave a watch list without the sections is
+false. When `section_paths` fails, `read_sections_with` fails too, so `image_paths` is asked
+with no sections and answers `MissingSection` for any master that names one, and `assets` is
+already `None`. The gate's new assertion would have passed on the wrong fix, and its row could
+not have failed. Accepted, checked in the code: the clause, the assertion and the row deleted.
+
+Non-blocking, both accepted: *"a section that crashes still opens its master"* is not true
+with two masters, and says now *what a sound section opens*; and gate (a) says what page
+stands for a file that crashes as it is opened, none, in state `failed`.
+
+### Round 59 — Phase 34 only — 2026-12-30 — fresh reviewer with repo access — **NOT READY**
+
+**Round 0**, answered by the author: the phase produces the observable. A document that stops
+the page or closes the app today leaves the last good page beside the text, says so, and is
+redrawn by the next good text. It is the right one: the page beside the text is what a crash
+takes away, and the version, the starter and the pictures ride a push that republishes them.
+
+**Folded before the round**, from the author's decisions and a reading of the phase against
+the code: OQ-23 settled as proposed; the two hero pictures into the scope, a commit of their
+own; the rule for which file is the main when one crashes, since `section_paths` has never
+failed and *"as one with an error is not"* had nothing to compare with; the section whose
+master crashes, accepted and argued; what the web module gets, since a default that answers
+*crashed* where a panic aborts would refuse every document on the website; the
+`compile_error!` in `app`; the panel with no earlier section list; the driver's clause, which
+is 8 and runs before 6, 7 being Phase 31's; `rules/desktop-panes.md`, a fourth full file,
+which still counts six clauses.
+
+One blocking. **The main-discovery rule gave two answers** for a crashing section that sits
+in the root beside its master: *the opened file is the main* and *a section still opens its
+master*. Accepted: the opened file is the main only when no master that answers names it, and
+gate (g) has the section in both places.
+
+Non-blocking, twelve, all accepted (the one about `assets` was undone by round 60): the module
+size compared a local build with one from before Phase 31, and is now a record and not a
+condition; the quit case crashes under the lock, since a typing crash would pass with no
+guard; both plans of the serial case hold one buffer, or `Preview::current` does the dropping;
+`Engine::new` and `Preview::set_engine` named; no panic hook, and a grep for one; the row that
+blamed `project_root` for `discover_main`'s panic; the remembered main, which still comes
+first; the condense-or-raise rule said once for all four full files; two more rule sentences
+that stop being true; `ltr-001` Phase 5's count, 201.
+
+**The three questions the author put.** *Can each gate case fail?* All but the two above, and
+both were changed. *Is it one plan-mode pass?* Yes, at the upper edge, the close-out being what
+makes it wide. *Is "condense or raise the cap" enough?* Yes, once it covers every full file
+and condensing comes first.
+
+**Run by the reviewer**: both documents panic in the installed 0.5.0 CLI, the reference with a
+section marker before or after it too, and a sound master whose section holds it; the starter
+compiles under the five templates and is byte-identical under `article`; in a crate of one
+file, `cargo check --release` fails on the `compile_error!` under `panic = "abort"` while
+`cargo test` passes. **Not run in these rounds**: the wrong fixes added here, the driver,
+the `app` half of gate item 3 in this repository, and a local module build of `7e673f0`.
+
 ### Round 58 — Phase 33 only — 2026-12-07 — the same reviewer, resumed — **READY (converged)**
 
 Zero blocking. The round-57 blocker was resolved and the reviewer read the file rather than
