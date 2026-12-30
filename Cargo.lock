@@ -3066,9 +3066,9 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "md2pdf-core"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a335a39e88b533132a58ccc82261ac4fe6be148b47bfcd807bd5b65aad4075a0"
+checksum = "a7f5f76795417bd741e0b7980ab1540e796bc7c3ec125fd59357e9de7e770a38"
 dependencies = [
  "hayagriva",
  "merman",

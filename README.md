@@ -293,7 +293,7 @@ is the version of `md2pdf-core` that `web/Cargo.lock` resolves. It builds the si
 itself, but not the module:
 
 ```console
-$ cargo install --locked md2pdf-cli --version 0.4.0
+$ cargo install --locked md2pdf-cli --version 0.5.0
 $ cd web && bun install && wasm-pack build --target web --release && cd ..
 $ bun web/check.mjs            # Chromium
 $ bun web/check.mjs --webkit   # WebKit

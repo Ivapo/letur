@@ -55,7 +55,9 @@ tauri-build = { version = "2.6.3", features = [] }
 # made an article one column unless it says `columns: 2`, with no new variant —
 # its two new refusals are `Error::UnsupportedConstruct`'s. The showcase says
 # `columns: 1` itself, and its PDF is still byte-identical to 0.1.3's: 138,441
-# bytes under both, measured 2026-09-25 by `mpdf-006` Phase 5. **The diagram renderer has a cost, and it
+# bytes under both, measured 2026-09-25 by `mpdf-006` Phase 5. 0.5.0 added three
+# templates and two frontmatter keys with no new variant, and moved no byte of the
+# landing page's nine PDFs (`mpdf-003` Phase 34). **The diagram renderer has a cost, and it
 # is stated**: `merman` declares Rust 1.95 as its floor, and it links three
 # MPL-2.0 crates into this binary (`cssparser`, `dtoa-short`, `selectors`) beside
 # the one Tauri already brought, `option-ext`. The README's licence section says
@@ -67,7 +69,7 @@ tauri-build = { version = "2.6.3", features = [] }
 # wait for. **Spelled without the `=` on purpose** — Phase 3's gate 3 greps
 # these two manifests for that literal and requires nothing back, and a comment
 # is not worth blunting the check that proves the dependency left.
-md2pdf-core = "0.4"
+md2pdf-core = "0.5"
 # **The rules this window answers through, by path.** `ltr-001` Phase 1 moved
 # them out of this crate so the web session answers the same window through the
 # same code: every refusal, receipt and counter the page reads is decided there,
