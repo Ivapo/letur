@@ -353,7 +353,8 @@ pub fn create_file(root: &Path, path: &str) -> Result<(), String> {
 ///   each goes.
 /// - **`columns` is the one default the struct cannot hold alone**: it follows
 ///   the template, and written out it would pin one column under a template
-///   change. So it is a comment.
+///   change. So it is a comment. **`contents` is one too**, because a depth
+///   under `article` is an error: the line shows the key and leaves it unset.
 /// - **The title and the date are filled in**, which is the one departure from
 ///   "every default": both are `None` in `Frontmatter::default`, and a starter
 ///   that left them empty would draw a page with no title block.
@@ -365,7 +366,8 @@ pub fn create_file(root: &Path, path: &str) -> Result<(), String> {
 /// key. A test comparing it with `Frontmatter::default()` was declined on
 /// 2026-10-21: the guard wanted is the engine supplying the header itself, a
 /// spec in `Ivapo/md2pdf`. What the suite asserts is narrower — the starter
-/// compiles. `mpdf-003` Phase 26.
+/// compiles, under every template its own comment names. `mpdf-003` Phases 26
+/// and 34.
 pub fn starter(title: &str, date: &str) -> String {
     format!(
         "---
@@ -373,10 +375,14 @@ title: {title}
 author:
 affiliation:
 date: {date}
-# article | press-release
+# article | press-release | book | novel | thesis
 template: article
 # 1 | 2; left out, it follows the template
 # columns: 1
+# spaced | indented
+paragraphs: spaced
+# none | 1 to 6; a depth needs book, novel or thesis
+# contents: none
 # plain | numbered
 equations: plain
 # flat | sectioned
@@ -1872,6 +1878,14 @@ mod tests {
             let pdf = md2pdf_core::md_to_pdf(&starter(title, "2026-10-21"), &[])
                 .unwrap_or_else(|e| panic!("the starter titled {title:?} did not compile: {e}"));
             assert!(pdf.starts_with(b"%PDF"), "the starter titled {title:?} is not a PDF");
+        }
+
+        let starter = starter("My Paper", "2026-10-21");
+        for template in ["article", "press-release", "book", "novel", "thesis"] {
+            let chosen = starter.replace("\ntemplate: article\n", &format!("\ntemplate: {template}\n"));
+            assert!(chosen.contains(&format!("\ntemplate: {template}\n")), "no {template} line");
+            md2pdf_core::md_to_pdf(&chosen, &[])
+                .unwrap_or_else(|e| panic!("the starter did not compile as {template}: {e}"));
         }
     }
 
