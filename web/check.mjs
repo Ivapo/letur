@@ -41,13 +41,21 @@
   the plain-HTML columns.
 */
 
+/*
+  **Clause (p) crashes the converter** — `ltr-001` Phase 5. A crash costs the
+  instance that converts and nothing else, so after each one the page, the
+  files and the typed text are asked for again. Its cases are further down,
+  each on a page of its own, **and all of them run**: a failure names every
+  case that broke, since which one did is what tells two wrong fixes apart.
+*/
+
 import { chromium, webkit } from 'playwright'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { serve } from './serve.mjs'
+import { serve, TYPES } from './serve.mjs'
 
 const ROOT = resolve(import.meta.dir, '..')
 const SITE = join(ROOT, '_site')
@@ -167,6 +175,11 @@ function reference(source) {
 /** `SWITCHING`, off `project/src/preview.rs`, with its line continuations joined. */
 const SWITCHING = /pub const SWITCHING: &str = "([\s\S]*?)";/
   .exec(readFileSync(join(ROOT, 'project/src/preview.rs'), 'utf8'))[1]
+  .replace(/\\\n\s*/g, '')
+
+/** `CRASHED`, off `project/src/engine.rs`, the same way. */
+const CRASHED = /pub const CRASHED: &str = "([\s\S]*?)";/
+  .exec(readFileSync(join(ROOT, 'project/src/engine.rs'), 'utf8'))[1]
   .replace(/\\\n\s*/g, '')
 
 /* ----------------------------------------------------------------- driving */
@@ -517,6 +530,29 @@ const CLAUSES = {
       check(seen.size === count, `${colorScheme}: Tab reached ${seen.size} of ${count} links`)
     }
     return pages
+  },
+
+  async p(browser) {
+    const wrong = []
+    for (const { name, changed, run } of crashing()) {
+      const expect = (holds, message) => {
+        if (!holds) wrong.push(`${name}: ${message}`)
+      }
+      const page = await fresh(browser, null)
+      try {
+        const seen = await watched(page, changed)
+        await run(page, expect, seen)
+        if (changed !== undefined) expect(seen.served > 0, 'the changed copy was never asked for')
+      } catch (error) {
+        expect(false, error.message.split('\n')[0])
+      }
+      // (n), read here: sixteen pages held open are sixteen pairs of instances.
+      const errors = await page.evaluate(() => window.__checkErrors).catch(() => [])
+      expect(errors.length === 0, `(n) uncaught: ${errors.join(', ')}`)
+      await page.context().close()
+    }
+    check(wrong.length === 0, wrong.join(' | '))
+    return []
   }
 }
 
@@ -545,6 +581,373 @@ function contrasts() {
     if (ratio < 4.5) low.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 30)}" ${ratio.toFixed(2)}:1`)
   }
   return low
+}
+
+/* ----------------------------------------------- clause (p): the crashes */
+
+/*
+  **Two documents known to crash the converter**, `mpdf-003` Phase 34's, written
+  with escapes because an editor drops what makes them do it. Both faults are
+  other libraries' and may be mended there, so the marker case below makes one
+  of its own.
+
+  **Two ways in do not exist in a browser, and no case stands for them**: a tab
+  watches nothing, so no change comes from outside, and a new launch opens an
+  example of the landing page until `ltr-001` Phase 3 keeps projects. That
+  phase's gate takes the launch.
+*/
+const CRASHES = {
+  reference: '- item\n- [note]:`\n      \n',
+  diagram: '```mermaid\nerDiagram\n  A ||--o{ B : has\n  A {\u00a0string name }\n```\n'
+}
+/** Not a panic but a stack overflow, which the desktop cannot contain. */
+const OVERFLOW = '$$' + '\\sqrt{'.repeat(200) + 'x' + '}'.repeat(200) + '$$\n'
+const SOUND = '# Sound\n\nA page that works.\n'
+const MARKER = 'MARKERWORD'
+/** How long a case waits for what it expects before it says it did not come. */
+const SOON = 15_000
+
+/** `converter.mjs` as the site serves it, with one thing changed in it. */
+function copyOf(from, to) {
+  const source = readFileSync(join(SITE, 'app/host/converter.mjs'), 'utf8')
+  if (source.split(from).length !== 2) die(`converter.mjs does not hold ${from} once: the changed copy is no copy`)
+  return source.replace(from, () => to)
+}
+
+/** Every case of clause (p): a name, the copy of `converter.mjs` it is served, and what it does. */
+function crashing() {
+  const cases = []
+  for (const [name, crash] of Object.entries(CRASHES)) {
+    cases.push(
+      { name: `typing the ${name}`, run: typing(crash, true) },
+      { name: `Open… on the ${name}`, run: opening(crash) },
+      { name: `a good file beside the ${name}`, run: beside(crash) },
+      { name: `Set main to the ${name}`, run: mainSet(crash) },
+      { name: `the ${name} in a section`, run: section(crash) },
+      { name: `nothing lost to the ${name}`, run: kept(crash) }
+    )
+  }
+  cases.push(
+    // Not the diagram: it does not crash `section_paths`, so there the master opens.
+    { name: 'the reference beside a sound master', run: besideMaster(CRASHES.reference) },
+    { name: 'a stack overflow', run: overflowing },
+    {
+      name: 'a throw of our own',
+      // In front of the call, and no panic: nothing here rests on a library's fault.
+      changed: copyOf('wasm.converter_answer()', `(marked(question), wasm.converter_answer())`) +
+        `\nfunction marked(question) {\n` +
+        `  if (new TextDecoder().decode(question).includes('${MARKER}')) throw new Error('marked')\n}\n`,
+      run: typing(`A ${MARKER} here.\n`, false)
+    },
+    {
+      name: 'the instances made',
+      // A running number, and the highest is read: WebKit folds a worker's equal lines into one.
+      changed: copyOf('function start(module) {',
+        'let made = 0\nfunction start(module) {\n  console.log(`instances made: ${++made}`)'),
+      run: counted
+    }
+  )
+  return cases
+}
+
+/** Open the app on `page`, with what it asks for and prints kept from the start. */
+async function watched(page, changed) {
+  const seen = { wasm: 0, errors: [], made: 0, served: 0 }
+  page.context().on('request', (request) => {
+    if (request.url().endsWith('.wasm')) seen.wasm++
+  })
+  page.on('console', (message) => {
+    if (message.type() === 'error') seen.errors.push(message.text())
+    const made = /^instances made: (\d+)$/.exec(message.text())
+    if (made !== null) seen.made = Math.max(seen.made, Number(made[1]))
+  })
+  if (changed !== undefined) {
+    // The import is the worker's, a module's, and the context's route reaches it.
+    await page.context().route('**/app/host/converter.mjs', (route) => {
+      seen.served++
+      return route.fulfill({ contentType: TYPES['.mjs'], body: changed })
+    })
+  }
+  await page.goto(`${base}/app/`, { waitUntil: 'load' })
+  const { state, error } = await settled(page)
+  check(state === 'current', `the example opened ${state}, saying ${JSON.stringify(error)}`)
+  await until(page, () => document.querySelector('#pages canvas') !== null, null, SOON)
+  // The window's own event, by the call the window makes: what says a compile ended.
+  await page.evaluate(async () => {
+    window.__rendered = 0
+    await window.__TAURI__.event.listen('rendered', () => window.__rendered++)
+  })
+  return seen
+}
+
+/** The status, or a state that says there was none: a dead session refuses even that. */
+function answer(page) {
+  return status(page).catch((problem) => ({
+    state: `no status (${problem.message.split('\n')[0]})`, revision: -1, entries: []
+  }))
+}
+
+/** The status once `accept` holds, or the last one there was. */
+async function reached(page, accept) {
+  const deadline = Date.now() + SOON
+  for (;;) {
+    const now = await answer(page)
+    if (accept(now) || Date.now() > deadline) return now
+    await wait(50)
+  }
+}
+
+/** Put `text` in the pane as typing does, wait for its compile, and answer the status. */
+async function typed(page, text) {
+  const before = await page.evaluate(() => window.__rendered)
+  await page.fill('#text', text)
+  await until(page, (before) => window.__rendered > before, before, SOON).catch(() => {})
+  return answer(page)
+}
+
+/** What the window shows, once it shows `wanted`, or the last it showed. */
+async function shown(page, wanted) {
+  const deadline = Date.now() + SOON
+  for (;;) {
+    const now = await page.evaluate(() => {
+      const [error, pages] = ['error', 'pages'].map((id) => document.getElementById(id))
+      return {
+        error: error.hidden ? null : error.textContent,
+        hidden: pages.hidden,
+        stale: pages.classList.contains('stale'),
+        drawn: pages.querySelector('canvas') !== null
+      }
+    })
+    if (Object.entries(wanted).every(([key, value]) => now[key] === value) || Date.now() > deadline) return now
+    await wait(50)
+  }
+}
+
+/** One command, as the panel sends it: `null`, or the refusal. */
+function refusal(page, command, args = {}) {
+  return page.evaluate(
+    ([command, args]) => window.__TAURI__.core.invoke(command, args).then(() => null, String),
+    [command, args]
+  )
+}
+
+/** The text of one of the project's files, or `null`. */
+function held(page, path) {
+  return page.evaluate(
+    (path) => window.__TAURI__.core.invoke('asset_bytes', { path })
+      .then((bytes) => new TextDecoder().decode(bytes), () => null),
+    `/project/${path}`
+  )
+}
+
+/**
+ * A file made with the commands the panel sends, typed into and saved.
+ *
+ * **`open_document` with nothing staged then opens the same project on it**,
+ * which no reader can do yet: Open… stages one file alone. The two *beside*
+ * cases need it, and hold the rule for `ltr-001` Phase 3's import.
+ */
+async function made(page, path, text) {
+  for (const [command, args] of [
+    ['create_file', { path: `/project/${path}` }],
+    ['set_edited', { path: `/project/${path}` }],
+    ['edit', { text }],
+    ['save', {}]
+  ]) {
+    const problem = await refusal(page, command, args)
+    check(problem === null, `${command} for ${path} was refused: ${problem}`)
+  }
+}
+
+const reopened = (page, path) => refusal(page, 'open_document', { path: `/project/${path}` })
+
+/** The page kept and dimmed under the sentence, as after any compile error. */
+async function dimmed(page, expect) {
+  const now = await shown(page, { error: CRASHED, stale: true, hidden: false, drawn: true })
+  expect(now.error === CRASHED, `the error bar reads ${JSON.stringify(now.error)}`)
+  expect(now.stale && !now.hidden && now.drawn, 'the last good page is not kept and dimmed')
+}
+
+/** No page under the sentence: the window clears it before it opens anything. */
+async function cleared(page, expect) {
+  const now = await shown(page, { error: CRASHED, hidden: true, drawn: false })
+  expect(now.error === CRASHED, `the error bar reads ${JSON.stringify(now.error)}`)
+  expect(now.hidden && !now.drawn, 'a page is shown for a file that never had one')
+}
+
+/** Good text typed after a crash: `current`, a page, and nothing said. */
+async function putRight(page, expect, text = `${SOUND}\nPut right.\n`) {
+  const right = await typed(page, text)
+  expect(right.state === 'current', `put right, it is ${right.state}`)
+  const now = await shown(page, { error: null, stale: false, hidden: false, drawn: true })
+  expect(now.error === null, `put right, the error bar still reads ${JSON.stringify(now.error)}`)
+  expect(!now.stale && !now.hidden && now.drawn, 'put right, no page is drawn')
+  return right
+}
+
+function typing(crash, panics) {
+  return async (page, expect, seen) => {
+    const sound = await typed(page, SOUND)
+    expect(sound.state === 'current', `good text is ${sound.state}`)
+
+    const text = `${SOUND}\n${crash}`
+    const crashed = await typed(page, text)
+    expect(crashed.state === 'stale', `the crash left it ${crashed.state}`)
+    await dimmed(page, expect)
+    expect((await refusal(page, 'export_path')) !== null, 'an export was offered over a crash')
+    const unsaved = await refusal(page, 'save')
+    expect(unsaved === null, `a save was refused: ${unsaved}`)
+    expect((await held(page, 'document.md')) === text, 'the save did not write the pane')
+
+    const right = await putRight(page, expect)
+    expect(right.revision > sound.revision, `put right, the revision is ${right.revision}, from ${sound.revision}`)
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: SOON }).catch(() => null),
+      page.keyboard.press('Shift+ControlOrMeta+E')
+    ])
+    expect(download !== null, 'put right, the export downloaded nothing')
+    if (download !== null) {
+      const bytes = readFileSync(await download.path())
+      expect(bytes.equals(await pdfBytes(page)), 'the export is not the page\'s bytes')
+    }
+
+    // Three questions of a compile crash on the reference: some sixty instances.
+    for (let edit = 1; edit <= 20; edit++) {
+      const now = await typed(page, `${SOUND}\nEdit ${edit}.\n\n${crash}`)
+      if (now.state === 'stale') continue
+      expect(false, `crash ${edit} of twenty in a row left it ${now.state}`)
+      break
+    }
+    await putRight(page, expect, SOUND)
+
+    if (panics) {
+      expect(seen.errors.some((text) => text.includes('panicked at')), 'no console error holds the panic\'s own text')
+    }
+    expect(seen.wasm === 1, `the page asked for ${seen.wasm} .wasm, not one`)
+  }
+}
+
+function opening(crash) {
+  return async (page, expect) => {
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#open')])
+    await chooser.setFiles({ name: 'bad.md', mimeType: 'text/markdown', buffer: Buffer.from(crash) })
+    const now = await reached(page, (now) => now.main === 'bad.md' && now.state === 'failed')
+    expect(now.main === 'bad.md' && now.state === 'failed', `it opened ${now.main}, ${now.state}`)
+    await cleared(page, expect)
+    await putRight(page, expect)
+  }
+}
+
+function beside(crash) {
+  return async (page, expect) => {
+    await made(page, 'bad.md', crash)
+    await made(page, 'good.md', SOUND)
+    const problem = await reopened(page, 'good.md')
+    expect(problem === null, `the open was refused: ${problem}`)
+    const now = await answer(page)
+    expect(now.main === 'good.md' && now.edited === 'good.md' && now.state === 'current',
+      `it opened ${now.main}, ${now.state}`)
+  }
+}
+
+function mainSet(crash) {
+  return async (page, expect) => {
+    await made(page, 'bad.md', crash)
+    await made(page, 'good.md', SOUND)
+    await reopened(page, 'good.md')
+    const set = async (path) => {
+      const row = `#parts li[title="Edit ${path}"]`
+      // The row's controls are drawn only under the pointer.
+      await page.hover(row, { timeout: SOON })
+      await page.click(`${row} button.set`, { timeout: SOON })
+      return reached(page, (now) => now.main === path && now.state !== 'empty')
+    }
+    const bad = await set('bad.md')
+    expect(bad.main === 'bad.md' && bad.state === 'failed', `the main is ${bad.main}, ${bad.state}`)
+    await cleared(page, expect)
+    const good = await set('good.md')
+    expect(good.main === 'good.md' && good.state === 'current', `back, the main is ${good.main}, ${good.state}`)
+    const now = await shown(page, { error: null, hidden: false, drawn: true })
+    expect(now.error === null && !now.hidden && now.drawn, 'back, no page is drawn')
+  }
+}
+
+function section(crash) {
+  return async (page, expect) => {
+    await made(page, 'text.md', SOUND)
+    await made(page, 'book.md', '# Book\n\n[](text.md)\n')
+    await reopened(page, 'book.md')
+    await refusal(page, 'set_edited', { path: '/project/text.md' })
+    const before = await answer(page)
+    expect(before.main === 'book.md' && before.edited === 'text.md' && before.state === 'current',
+      `the pane holds ${before.edited} of ${before.main}, ${before.state}`)
+    const now = await typed(page, crash)
+    expect(now.main === 'book.md' && now.state === 'stale', `the crash left ${now.main} ${now.state}`)
+    await dimmed(page, expect)
+    await putRight(page, expect)
+  }
+}
+
+function kept(crash) {
+  return async (page, expect) => {
+    await made(page, 'made.md', 'Made since the open.\n')
+    await made(page, 'gone.md', 'Deleted since the open.\n')
+    await refusal(page, 'set_edited', { path: '/project/document.md' })
+    const problem = await refusal(page, 'trash_file', { path: '/project/gone.md' })
+    expect(problem === null, `the delete was refused: ${problem}`)
+    await typed(page, SOUND)
+    await refusal(page, 'save')
+
+    const whole = async (when) => {
+      const listed = (await answer(page)).entries.map(({ path }) => path)
+      expect(listed.includes('made.md'), `${when}, the file made since the open is gone`)
+      expect((await held(page, 'made.md')) === 'Made since the open.\n', `${when}, the made file lost its bytes`)
+      expect((await held(page, 'document.md')) === SOUND, `${when}, the saved file lost its bytes`)
+      expect(!listed.includes('gone.md'), `${when}, the deleted file is back`)
+    }
+    await typed(page, `${SOUND}\n${crash}`)
+    await dimmed(page, expect)
+    await whole('after the crash')
+    await putRight(page, expect)
+    await whole('put right')
+  }
+}
+
+function besideMaster(crash) {
+  return async (page, expect) => {
+    await made(page, 'text.md', SOUND)
+    await made(page, 'book.md', '# Book\n\n[](text.md)\n')
+    await made(page, 'bad.md', crash)
+    // The master is one: its section opens it.
+    await reopened(page, 'text.md')
+    const sound = await answer(page)
+    expect(sound.main === 'book.md' && sound.state === 'current', `the section opened ${sound.main}, ${sound.state}`)
+    await reopened(page, 'bad.md')
+    const now = await answer(page)
+    expect(now.main === 'bad.md' && now.edited === 'bad.md', `the master opened in its place: ${now.main}`)
+    expect(now.state === 'failed' && now.error === CRASHED, `it is ${now.state}, saying ${JSON.stringify(now.error)}`)
+  }
+}
+
+async function overflowing(page, expect) {
+  await typed(page, SOUND)
+  const now = await typed(page, `${SOUND}\n${OVERFLOW}`)
+  expect(now.state === 'stale', `the overflow left it ${now.state}`)
+  await dimmed(page, expect)
+  await putRight(page, expect)
+}
+
+async function counted(page, expect, seen) {
+  for (let edit = 1; edit <= 3; edit++) await typed(page, `${SOUND}\nGood ${edit}.\n`)
+  // A worker's console reaches this process on its own time.
+  await wait(500)
+  const before = seen.made
+  expect(before === 1, `${before} instances after three good edits, not one`)
+  await typed(page, `${SOUND}\n${CRASHES.reference}`)
+  await putRight(page, expect)
+  const deadline = Date.now() + SOON
+  while (seen.made <= before && Date.now() < deadline) await wait(50)
+  expect(seen.made > before, `still ${seen.made} after a crash and the text put right`)
 }
 
 /* -------------------------------------------------------------------- main */

@@ -23,11 +23,19 @@
 //! **A path the window sends is virtual**: `/project/<root-relative path>`. The
 //! root is the project, always — the desktop's climb from one opened file
 //! exists to guess a root, and a browser project names its own.
+//!
+//! **This module runs as two instances**, `ltr-001` Phase 5, and each uses half
+//! of this file. One holds the [`Session`] and never runs the engine; its
+//! questions go through [`across`] to the other, which holds no project and
+//! answers through [`mod@converter`]. A panic here is a trap, since the module is
+//! built with `panic = "abort"`, and the instance it happens in is lost with all
+//! it holds: that is why the project is not in it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use letur_project::document;
+use letur_project::engine::{Answer, Ask, Engine, Failed, wire};
 use letur_project::files::{Files, MemFiles};
 use letur_project::preview::{Appearance, Asked, Preview, Status};
 use wasm_bindgen::prelude::*;
@@ -62,6 +70,95 @@ fn timed(run: &mut dyn FnMut()) -> Duration {
     let started = now();
     run();
     Duration::from_secs_f64(((now() - started) / 1000.0).max(0.0))
+}
+
+#[wasm_bindgen]
+extern "C" {
+    /// The other instance, by way of `web/host/converter.mjs`: a question as
+    /// bytes, and its answer as bytes, or a throw when it crashed.
+    ///
+    /// **Found on the worker's global object**, where `worker.mjs` puts it before
+    /// it makes a [`Session`]. Not `#[wasm_bindgen(module = …)]`, which copies the
+    /// file into `pkg/snippets/`: the glue and the worker would then each hold a
+    /// copy, with an instance of its own.
+    #[wasm_bindgen(catch, js_namespace = converter)]
+    fn ask(question: &[u8]) -> Result<Vec<u8>, JsValue>;
+}
+
+/// The session's converter: the question put to the other instance.
+///
+/// **A throw is a crash, and says so**: `document::discover_main` reads
+/// `Failed::crashed` and not the sentence. What was thrown is not lost, since
+/// `converter.mjs` has already put it in the console.
+fn across(question: &Ask<'_>) -> Answer {
+    match ask(&wire::ask(question)) {
+        Ok(answer) => wire::read(&answer),
+        Err(_) => Answer::Failed(Failed::crash()),
+    }
+}
+
+/// What `web/host/converter.mjs` calls in the instance that converts.
+///
+/// **Plain C exports and not `#[wasm_bindgen]`**: the glue that writes holds one
+/// instance in a module-level variable, and it is the session's. So an address
+/// and a length cross as numbers, and an answer as the address of the two.
+mod converter {
+    use std::cell::{Cell, RefCell};
+    use std::sync::Once;
+
+    use letur_project::engine::wire;
+
+    thread_local! {
+        static QUESTION: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        static ANSWER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        /// The last panic's text, kept by the hook [`converter_answer`] sets.
+        static SAID: RefCell<String> = const { RefCell::new(String::new()) };
+        /// Where the last answer is and how long, for the caller to read.
+        static PAIR: Cell<[u32; 2]> = const { Cell::new([0; 2]) };
+    }
+
+    /// The address of `bytes`' address and length. What it points at must
+    /// outlive the caller's read, so every caller hands in a `static`'s bytes.
+    fn pair(bytes: &[u8]) -> *const u32 {
+        PAIR.with(|pair| {
+            pair.set([bytes.as_ptr() as u32, bytes.len() as u32]);
+            pair.as_ptr().cast_const().cast()
+        })
+    }
+
+    /// Room for a question of `length` bytes, for the caller to fill.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn converter_room(length: usize) -> *mut u8 {
+        QUESTION.with_borrow_mut(|question| {
+            question.clear();
+            question.resize(length, 0);
+            question.as_mut_ptr()
+        })
+    }
+
+    /// Answer the question in the room.
+    ///
+    /// **A panic hook of this instance's own, set once in its life.** The one
+    /// [`super::start`] sets is the session's: the glue calls that function, and
+    /// the glue never sees this instance. A trap takes the panic's text with it
+    /// unless something here has kept it.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn converter_answer() -> *const u32 {
+        static HOOK: Once = Once::new();
+        HOOK.call_once(|| {
+            std::panic::set_hook(Box::new(|panic| SAID.set(panic.to_string())));
+        });
+
+        let question = QUESTION.take();
+        ANSWER.set(wire::serve(&question));
+        ANSWER.with_borrow(|answer| pair(answer))
+    }
+
+    /// The last panic's text, or nothing: a stack overflow is not a panic.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn converter_said() -> *const u32 {
+        SAID.with_borrow(|said| pair(said.as_bytes()))
+    }
 }
 
 /// The refusal as the window's `fail` prints it.
@@ -118,10 +215,15 @@ impl Session {
     /// A session with nothing open. **No claim channel**: images by URL are not
     /// fetched in a browser (`ltr-001` §1.2), and a `Preview` with no claim
     /// marks nothing waiting.
+    ///
+    /// **Its engine is the other instance**, [`across`], and never
+    /// `Engine::default`: a crash in this one would take the project with it.
     #[wasm_bindgen(constructor)]
     pub fn new() -> Session {
+        let mut preview = Preview::new(timed, None);
+        preview.set_engine(Engine::new(across));
         Session {
-            preview: Preview::new(timed, None),
+            preview,
             staged: BTreeMap::new(),
             appearance: Appearance::System,
         }
