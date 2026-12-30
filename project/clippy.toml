@@ -9,6 +9,10 @@
 # the filesystem are listed beside `std::fs`'s own functions, since a
 # `path.is_file()` is the same call as `std::fs::metadata(path)`.
 #
+# **And the engine's seven public functions**, `mpdf-003` Phase 34: every question
+# goes through `src/engine.rs`, where a crash in the converter becomes an error,
+# and that file's `in_process` carries the one `allow`.
+#
 # Test code is not linted by the gate's command, so a test may read a fixture.
 disallowed-methods = [
   { path = "std::fs::canonicalize", reason = "a file is reached through `Files`" },
@@ -44,6 +48,13 @@ disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "panics on wasm32-unknown-unknown" },
   { path = "std::thread::spawn", reason = "the threads are the host's" },
   { path = "std::sync::mpsc::channel", reason = "the claim channel is the host's" },
+  { path = "md2pdf_core::bibliography_path", reason = "the engine is asked through `Engine`, which catches a crash" },
+  { path = "md2pdf_core::image_paths", reason = "the engine is asked through `Engine`, which catches a crash" },
+  { path = "md2pdf_core::md_to_html", reason = "the engine is asked through `Engine`, which catches a crash" },
+  { path = "md2pdf_core::md_to_pdf", reason = "the engine is asked through `Engine`, which catches a crash" },
+  { path = "md2pdf_core::md_to_pdf_with_anchors", reason = "the engine is asked through `Engine`, which catches a crash" },
+  { path = "md2pdf_core::md_to_typst", reason = "the engine is asked through `Engine`, which catches a crash" },
+  { path = "md2pdf_core::section_paths", reason = "the engine is asked through `Engine`, which catches a crash" },
 ]
 disallowed-types = [
   { path = "std::fs::File", reason = "a file is reached through `Files`" },

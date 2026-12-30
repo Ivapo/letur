@@ -8,6 +8,8 @@
 //! [`files::Files`].
 //!
 //! - [`files`] — the one door to a project's files, and [`files::MemFiles`].
+//! - [`engine`] — the one door to `md2pdf-core`, and the guard that turns a
+//!   crash in it into an error.
 //! - [`document`] — one compile's reads and the sentences they refuse in, the
 //!   panel's entries, and the main a project opens on.
 //! - [`preview`] — the pane's state, its status, and every decision a command
@@ -16,6 +18,7 @@
 //!   came back.
 
 pub mod document;
+pub mod engine;
 pub mod files;
 pub mod preview;
 pub mod remote;

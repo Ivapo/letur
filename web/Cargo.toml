@@ -34,10 +34,9 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-# The engine, from the registry — the same dependency `app/Cargo.toml` takes,
-# spelled the same way.
-md2pdf-core = "0.5"
-# The rules the window answers through: `Files`, `MemFiles`, `Preview`.
+# The rules the window answers through: `Files`, `MemFiles`, `Preview`. **And the
+# engine, by way of it**: `project/Cargo.toml` names `md2pdf-core`, and a call
+# from here past its one door does not build. `mpdf-003` Phase 34.
 letur-project = { path = "../project" }
 # **Every structured answer crosses as a JSON string**, from the serializer
 # Tauri's IPC uses on the desktop. `serde-wasm-bindgen` was refused: it turns

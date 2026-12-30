@@ -152,7 +152,7 @@ impl Session {
         if !files.holds(here) {
             return Err(refused(document::not_a_file(here)));
         }
-        let main = document::discover_main(&files, here);
+        let main = document::discover_main(self.preview.engine(), &files, here);
         self.preview.open(files, main.clone(), main, BTreeSet::new());
         self.preview.load();
         Ok(())

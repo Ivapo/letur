@@ -339,10 +339,13 @@ impl Session {
     /// open would belong to a file the window no longer names.
     pub fn open(&mut self, opened: PathBuf) -> Result<(), String> {
         self.flush();
-        let root = document::project_root(&opened);
+        // The preview's own converter, so the climb and the search for a main
+        // are guarded as the compile is: both read markdown through it.
+        let engine = self.preview().engine();
+        let root = document::project_root(engine, &opened);
         let main = document::read_override(&self.store, &root)
             .filter(|main| root.join(main).is_file())
-            .unwrap_or_else(|| document::discover_main(&root, &opened));
+            .unwrap_or_else(|| document::discover_main(engine, &root, &opened));
 
         self.open_at(root, main)
     }
@@ -1114,6 +1117,7 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use letur_project::engine::{Answer, Ask, CRASHED, Engine, in_process};
     use letur_project::preview::{Autosave, SAVED, State};
     use letur_project::remote::WebLine;
     use std::collections::BTreeSet;
@@ -4495,7 +4499,7 @@ mod tests {
     fn allow(support: &Path, document: &Path, site: &str) {
         document::write_sites(
             &document::sites_file(support),
-            &document::project_root(document),
+            &document::project_root(Engine::default(), document),
             &[site.to_string()].into(),
         )
         .unwrap();
@@ -4588,7 +4592,7 @@ mod tests {
         assert_eq!(
             document::read_sites(
                 &document::sites_file(&support),
-                &document::project_root(&document)
+                &document::project_root(Engine::default(), &document)
             ),
             std::collections::BTreeSet::from([SITE.to_string()]),
             "the site is remembered under the root, lower-cased"
@@ -4697,7 +4701,7 @@ mod tests {
         assert_eq!(
             document::read_sites(
                 &document::sites_file(&support),
-                &document::project_root(&document)
+                &document::project_root(Engine::default(), &document)
             ),
             std::collections::BTreeSet::from(["one.example".to_string()])
         );
@@ -5120,5 +5124,356 @@ mod tests {
 
         assert_eq!(std::fs::read(&document).unwrap(), original);
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "# A copy\n");
+    }
+
+    // -----------------------------------------------------------------------
+    // A crash in the converter is an error like any other. `mpdf-003` Phase 34,
+    // cases (a) to (c).
+    //
+    // **The fault goes in at the `Engine` and never at a render handed to a
+    // loop.** A render handed in *replaces* the door, so it would test nothing,
+    // and an open, a reload and the climb to a root never go through that seam.
+    // -----------------------------------------------------------------------
+
+    /// A link definition whose text crashes the markdown reader, `pulldown-cmark`
+    /// 0.13.4. **Every one of the four questions panics on it**, the one that
+    /// names sections included. Escapes and not a file: the six trailing spaces
+    /// would not survive an editor.
+    const REFERENCE: &str = "- item\n- [note]:`\n      \n";
+
+    /// An attribute behind a non-breaking space, which crashes the diagram
+    /// renderer, `merman-core` 0.8.0-alpha.6. Three of the four panic: its
+    /// sections are still named.
+    const DIAGRAM: &str =
+        "```mermaid\nerDiagram\n  A ||--o{ B : has\n  A {\u{a0}string name }\n```\n";
+
+    /// What [`faulty`] crashes on.
+    const MARKER: &str = "crash-here";
+
+    const GOOD: &str = "# Good\n\nA page that works.\n";
+
+    /// What the author types over a crash. **Not [`GOOD`]**, whose page would be
+    /// the bytes already there, so nothing would say a new one was drawn.
+    const RIGHT: &str = "# Put right\n\nAnother page that works.\n";
+
+    /// A converter with a fault of its own, **so no case below rests on either
+    /// library's still being there**. It crashes on a text or a file holding
+    /// [`MARKER`], and otherwise answers as the real one.
+    fn faulty(ask: &Ask<'_>) -> Answer {
+        let (markdown, files): (&str, &[md2pdf_core::Asset]) = match ask {
+            Ask::Sections { markdown } => (markdown, &[]),
+            Ask::Images { markdown, sections } | Ask::Bibliography { markdown, sections } => {
+                (markdown, sections)
+            }
+            Ask::Pdf { markdown, assets } => (markdown, assets),
+        };
+        let marked = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(MARKER);
+        if marked(markdown.as_bytes()) || files.iter().any(|file| marked(&file.bytes)) {
+            panic!("a fault put here on purpose");
+        }
+        in_process(ask)
+    }
+
+    /// One text that crashes one converter.
+    #[derive(Clone, Copy)]
+    struct Crash {
+        name: &'static str,
+        text: &'static str,
+        /// The converter it crashes. The two documents crash the one that
+        /// ships, so theirs is [`Engine::default`] and is never set.
+        engine: Option<fn(&Ask<'_>) -> Answer>,
+        /// Does it crash the question that names sections too?
+        unnamed: bool,
+    }
+
+    const CRASHES: [Crash; 3] = [
+        Crash {
+            name: "reference",
+            text: REFERENCE,
+            engine: None,
+            unnamed: true,
+        },
+        Crash {
+            name: "diagram",
+            text: DIAGRAM,
+            engine: None,
+            unnamed: false,
+        },
+        Crash {
+            name: "faulty",
+            text: "A line saying crash-here.\n",
+            engine: Some(faulty),
+            unnamed: true,
+        },
+    ];
+
+    impl Crash {
+        /// A folder of its own for one way in, holding these files.
+        fn folder(&self, way: &str, files: &[(&str, &str)]) -> PathBuf {
+            let dir = scratch_dir(&format!("crash-{}-{way}", self.name));
+            for (path, text) in files {
+                let file = dir.join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text).unwrap();
+            }
+            dir
+        }
+
+        /// A session over the converter this crash belongs to.
+        fn session(&self) -> Session {
+            let (session, _) = counted();
+            self.fit(&session);
+            session
+        }
+
+        fn fit(&self, session: &Session) {
+            if let Some(engine) = self.engine {
+                session.preview().set_engine(Engine::new(engine));
+            }
+        }
+    }
+
+    fn page(session: &Session) -> Option<Vec<u8>> {
+        session.preview().pdf().map(<[u8]>::to_vec)
+    }
+
+    /// **What every crash leaves, and the way back from it.**
+    ///
+    /// The sentence, whole. The page that was there, byte for byte and *stale*,
+    /// or none and *failed* for a file that crashes as it is opened. An export
+    /// refused with no file written, a save that writes. Then the text put
+    /// right, which is *current*, a page of its own, and exports.
+    fn stands(session: &mut Session, dir: &Path, kept: Option<Vec<u8>>) {
+        let status = until(session, "the crash was never said", |status| {
+            status.error.as_deref() == Some(CRASHED)
+        });
+        let state = if kept.is_some() { State::Stale } else { State::Failed };
+        assert_eq!(status.state, state);
+        assert!(page(session) == kept, "the page is not the one that was there");
+
+        let out = dir.join("out.pdf");
+        assert!(session.preview().export(&out).is_err(), "an old page was exported");
+        assert!(!out.exists(), "a refused export wrote a file");
+
+        let (document, text) = {
+            let preview = session.preview();
+            (preview.document().unwrap(), preview.text().to_string())
+        };
+        assert_eq!(session.save().as_deref(), Ok(SAVED));
+        assert_eq!(std::fs::read_to_string(document).unwrap(), text);
+
+        session.edit(RIGHT.to_string());
+        until(session, "the text put right was never drawn", |status| {
+            status.state == State::Current && status.error.is_none()
+        });
+        let drawn = page(session);
+        assert!(drawn != kept, "the page did not move");
+        session.preview().export(&out).unwrap();
+        assert!(Some(std::fs::read(&out).unwrap()) == drawn);
+    }
+
+    /// Open a file that works, and answer its page.
+    fn opens(session: &mut Session, document: PathBuf) -> Option<Vec<u8>> {
+        session.open(document).unwrap();
+        let status = session.status();
+        assert_eq!((status.state, status.error), (State::Current, None));
+        page(session)
+    }
+
+    fn typing(crash: Crash) {
+        let dir = crash.folder("typing", &[("a.md", GOOD)]);
+        let mut session = crash.session();
+        let kept = opens(&mut session, dir.join("a.md"));
+        session.edit(crash.text.to_string());
+        stands(&mut session, &dir, kept);
+    }
+
+    /// The one compile that runs under the lock on a thread of its own.
+    fn a_change_from_outside(crash: Crash) {
+        let dir = crash.folder("outside", &[("a.md", GOOD)]);
+        let mut session = crash.session();
+        let kept = opens(&mut session, dir.join("a.md"));
+        std::fs::write(dir.join("a.md"), crash.text).unwrap();
+        stands(&mut session, &dir, kept);
+    }
+
+    fn open(crash: Crash) {
+        let dir = crash.folder("open", &[("a.md", crash.text)]);
+        let mut session = crash.session();
+        session.open(dir.join("a.md")).unwrap();
+        stands(&mut session, &dir, None);
+    }
+
+    /// A second session over the same store, which is what the next launch is.
+    fn a_new_launch(crash: Crash) {
+        let dir = crash.folder("launch", &[("a.md", crash.text)]);
+        let store = document::store_file(&scratch_dir(&format!("crash-{}-store", crash.name)));
+        for launch in 0..2 {
+            let (mut session, _) = counted_with(store.clone());
+            crash.fit(&session);
+            session.open(dir.join("a.md")).unwrap();
+            if launch == 1 {
+                stands(&mut session, &dir, None);
+            }
+        }
+    }
+
+    /// **Not an error**: the bad file is no master, so the good one is its own
+    /// main and nothing is said.
+    fn a_good_file_beside_a_bad_one(crash: Crash) {
+        let dir = crash.folder("beside", &[("a.md", GOOD), ("b.md", crash.text)]);
+        let mut session = crash.session();
+        opens(&mut session, dir.join("a.md"));
+        assert_eq!(session.preview().main(), Some("a.md"));
+        session.preview().export(&dir.join("out.pdf")).unwrap();
+    }
+
+    fn set_main(crash: Crash) {
+        let dir = crash.folder("set-main", &[("a.md", GOOD), ("b.md", crash.text)]);
+        let mut session = crash.session();
+        opens(&mut session, dir.join("a.md"));
+        session.set_main("b.md".to_string()).unwrap();
+        assert_eq!(session.preview().main(), Some("b.md"));
+        stands(&mut session, &dir, None);
+    }
+
+    fn a_section_in_the_pane(crash: Crash) {
+        let dir = crash.folder("section", &[("m.md", "# M\n\n[](s.md)\n"), ("s.md", GOOD)]);
+        let mut session = crash.session();
+        let kept = opens(&mut session, dir.join("m.md"));
+        session.set_edited("s.md".to_string()).unwrap();
+        session.edit(format!("# S\n\n{}", crash.text));
+        stands(&mut session, &dir, kept);
+        assert_eq!(session.preview().main(), Some("m.md"));
+    }
+
+    /// It names a section and it crashes, so nobody can say whether it was a
+    /// master. The author opened it, so it is the main and in the pane, where
+    /// the sound master beside it would have put its own text there and said
+    /// nothing.
+    fn a_crashing_file_beside_a_sound_master(crash: Crash) {
+        let bad = format!("# A\n\n[](s.md)\n\n{}", crash.text);
+        let dir = crash.folder(
+            "master-beside",
+            &[("a.md", &bad), ("b.md", "# B\n\n[](s.md)\n"), ("s.md", GOOD)],
+        );
+        let mut session = crash.session();
+        session.open(dir.join("a.md")).unwrap();
+        {
+            let preview = session.preview();
+            assert_eq!((preview.main(), preview.edited()), (Some("a.md"), Some("a.md")));
+        }
+        stands(&mut session, &dir, None);
+    }
+
+    /// **Not an error, and accepted**: the climb passes over a master that
+    /// crashes, so its section shows alone, rooted at its own folder. Opening
+    /// the master is what says the sentence.
+    fn a_section_whose_master_crashes(crash: Crash) {
+        if !crash.unnamed {
+            return;
+        }
+        let bad = format!("# Book\n\n[](sections/text.md)\n\n{}", crash.text);
+        let dir = crash.folder("climb", &[("book.md", &bad), ("sections/text.md", GOOD)]);
+        let mut session = crash.session();
+        opens(&mut session, dir.join("sections/text.md"));
+        {
+            let preview = session.preview();
+            assert_eq!(
+                preview.root().map(watch::resolve),
+                Some(watch::resolve(&dir.join("sections")))
+            );
+            assert_eq!(preview.main(), Some("text.md"));
+        }
+        session.open(dir.join("book.md")).unwrap();
+        stands(&mut session, &dir, None);
+    }
+
+    /// Case (a). **Every way a text reaches the converter**, for the two
+    /// documents and for a converter with a fault of its own.
+    ///
+    /// Each way runs on its own and **the assertion lists every one that
+    /// failed**, not the first: which ways a wrong guard misses is what tells
+    /// one wrong guard from another.
+    #[test]
+    fn a_crash_is_an_error_in_every_way_in() {
+        const WAYS: [(&str, fn(Crash)); 9] = [
+            ("typing", typing),
+            ("a change from outside", a_change_from_outside),
+            ("open", open),
+            ("a new launch", a_new_launch),
+            ("a good file beside a bad one", a_good_file_beside_a_bad_one),
+            ("set main", set_main),
+            ("a section in the pane", a_section_in_the_pane),
+            ("a crashing file beside a sound master", a_crashing_file_beside_a_sound_master),
+            ("a section whose master crashes", a_section_whose_master_crashes),
+        ];
+
+        // **One after another and not a thread for each converter**: the suite
+        // already runs a test per core, and three more compiling at once would
+        // push the tests beside this one past the intervals they wait on.
+        let mut failed: Vec<String> = Vec::new();
+        for crash in CRASHES {
+            for (way, run) in WAYS {
+                if let Err(why) = std::panic::catch_unwind(|| run(crash)) {
+                    let why = why
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| why.downcast_ref::<&str>().map(|s| s.to_string()))
+                        .unwrap_or_default();
+                    failed.push(format!("{way}, the {}: {why}", crash.name));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{} failed:\n{}", failed.len(), failed.join("\n"));
+    }
+
+    /// Case (b). **The compile that crashes is the fetch worker's own**: the
+    /// marker is in the bytes that were fetched, which no other compile here
+    /// has read.
+    #[test]
+    fn a_crash_in_the_fetch_workers_render_is_an_error() {
+        let dir = scratch_dir("crash-worker");
+        let document = web_document_in(&dir, &[IMAGE]);
+        let fake = Fake::new();
+        fake.answer(IMAGE, Ok(format!("\u{89}PNG {MARKER}").into_bytes()));
+        let (mut session, _) = fetching("crash-worker", &fake, Compile::run);
+        session.preview().set_engine(Engine::new(faulty));
+        session.open(document).unwrap();
+        assert!(session.status().error.unwrap().contains("no image fetched"));
+
+        session.fetch_images().unwrap();
+        stands(&mut session, &dir, None);
+        assert_eq!(fake.calls(), [IMAGE]);
+    }
+
+    /// Case (c). **A crash under the lock leaves the lock whole**, so what the
+    /// author types next still reaches the disk when the app quits.
+    ///
+    /// The crash comes from outside over a clean buffer, which
+    /// [`Preview::reload`] compiles while it holds the lock. One from typing
+    /// would prove nothing: that render holds none. And the edit goes past
+    /// [`Session::edit`], so no timer is running and only the flush can write.
+    #[test]
+    fn a_quit_after_a_crash_under_the_lock_still_writes() {
+        for crash in CRASHES {
+            let dir = crash.folder("quit", &[("a.md", GOOD)]);
+            let mut session = crash.session();
+            opens(&mut session, dir.join("a.md"));
+            std::fs::write(dir.join("a.md"), crash.text).unwrap();
+            until(&session, "the crash was never said", |status| {
+                status.error.as_deref() == Some(CRASHED)
+            });
+
+            let unsaved = "# Typed after the crash\n";
+            session.preview().edit(unsaved.to_string());
+            session.flush();
+            assert_eq!(
+                std::fs::read_to_string(dir.join("a.md")).unwrap(),
+                unsaved,
+                "the {} took the author's text with it",
+                crash.name
+            );
+        }
     }
 }

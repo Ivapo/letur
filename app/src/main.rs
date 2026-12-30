@@ -8,6 +8,18 @@
 // spec is macOS only, so a line for a platform the phase cannot test is left
 // out rather than carried untested.
 
+// **The guard on the converter needs a panic that unwinds**, and this is where
+// the build says so. `letur_project::engine` turns a crash into an error with
+// `catch_unwind`, which under `panic = "abort"` compiles and catches nothing.
+// Cargo ignores that setting for tests, so with it in the root profile the whole
+// suite would still pass and the installed app would close again. It is here and
+// not in `project/`, which the browser builds with `abort` on purpose.
+#[cfg(not(panic = "unwind"))]
+compile_error!(
+    "letur catches a crash of the converter, which needs a panic that unwinds: \
+     no `panic = \"abort\"` in this workspace"
+);
+
 mod document;
 mod preview;
 mod remote;

@@ -20,6 +20,7 @@ use std::path::{Component, Path, PathBuf};
 pub use letur_project::document::{Kind, kind_of, spell};
 #[cfg(test)]
 pub use letur_project::document::{Anchor, Entry, merge};
+use letur_project::engine::Engine;
 use letur_project::files::{Files, Refused};
 use letur_project::preview::Appearance;
 use serde::{Deserialize, Serialize};
@@ -53,9 +54,9 @@ pub fn title(document: &Path) -> String {
 ///
 /// **The rule**: start at the opened file's parent; if any `.md` in *that
 /// directory's* parent names the opened file as one of its sections, the root is
-/// the parent instead. `md2pdf_core::section_paths` is what answers "names it",
-/// reading text and constructing `Ok` unconditionally, so the test is total over
-/// every markdown file in that one directory. Which of them matched is not
+/// the parent instead. [`Engine::section_paths`] is what answers "names it",
+/// reading text it never refuses, so the test is total over every markdown file
+/// in that one directory. Which of them matched is not
 /// returned, so the unordered `read_dir` costs no determinism: every match gives
 /// the same answer.
 ///
@@ -77,7 +78,13 @@ pub fn title(document: &Path) -> String {
 /// parent with no parent, and a grandparent that will not `read_dir`. Both are
 /// *no candidate found*, so the root is the opened file's own parent, which is
 /// [`crate::watch::root`]'s answer unchanged and is every single-file document.
-pub fn project_root(opened: &Path) -> PathBuf {
+///
+/// **A markdown file the converter crashes on is passed over**, as one that will
+/// not read is, so a section whose master crashes opens alone, rooted at its own
+/// folder. Accepted: a crash does not say which files the master names, and
+/// climbing on one would open another folder's project for a loose file.
+/// `mpdf-003` Phase 34.
+pub fn project_root(engine: Engine, opened: &Path) -> PathBuf {
     let here = crate::watch::root(opened);
     let Some(above) = here.parent().filter(|up| !up.as_os_str().is_empty()) else {
         return here;
@@ -95,7 +102,7 @@ pub fn project_root(opened: &Path) -> PathBuf {
         let Ok(text) = std::fs::read_to_string(&candidate) else {
             continue;
         };
-        let names_it = md2pdf_core::section_paths(&text).is_ok_and(|sections| {
+        let names_it = engine.section_paths(&text).is_ok_and(|sections| {
             sections
                 .into_iter()
                 .any(|section| crate::watch::resolve(&above.join(&section.path)) == opened)
@@ -183,7 +190,7 @@ fn descend(
 /// A file the root cannot spell — which no open reaches, since the root is the
 /// opened file's own folder or the one above it — is named by its bare name,
 /// which is what this function has always fallen back to.
-pub fn discover_main(root: &Path, opened: &Path) -> String {
+pub fn discover_main(engine: Engine, root: &Path, opened: &Path) -> String {
     let here = relative(root, opened).unwrap_or_else(|| {
         opened
             .file_name()
@@ -191,7 +198,7 @@ pub fn discover_main(root: &Path, opened: &Path) -> String {
             .to_string_lossy()
             .into_owned()
     });
-    letur_project::document::discover_main(&Disk::new(root), &here)
+    letur_project::document::discover_main(engine, &Disk::new(root), &here)
 }
 
 /// A path under `root`, spelled the way an [`Entry`] is: root-relative, `/`
@@ -922,15 +929,16 @@ mod tests {
     fn the_root_climbs_one_level_and_stops() {
         let panel = fixture("panel");
 
-        assert_eq!(project_root(&panel.join("sections/text.md")), panel);
-        assert_eq!(project_root(&panel.join("book.md")), panel);
+        let engine = Engine::default();
+        assert_eq!(project_root(engine, &panel.join("sections/text.md")), panel);
+        assert_eq!(project_root(engine, &panel.join("book.md")), panel);
         assert_eq!(
-            project_root(&panel.join("loose/orphan.md")),
+            project_root(engine, &panel.join("loose/orphan.md")),
             panel.join("loose"),
             "no `.md` above `loose/` names it, so it is its own root"
         );
         assert_eq!(
-            project_root(&panel.join("parts/ch1/deep.md")),
+            project_root(engine, &panel.join("parts/ch1/deep.md")),
             panel.join("parts/ch1"),
             "the cap: `parts/` holds no markdown, so the climb finds nothing"
         );
@@ -1921,9 +1929,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
 
         let main = create_project(&folder, "2026-10-21").unwrap();
-        let root = project_root(&main);
+        let root = project_root(Engine::default(), &main);
 
         assert_eq!(crate::watch::resolve(&root), crate::watch::resolve(&folder));
-        assert_eq!(discover_main(&root, &main), "main.md");
+        assert_eq!(discover_main(Engine::default(), &root, &main), "main.md");
     }
 }

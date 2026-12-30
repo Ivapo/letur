@@ -1446,7 +1446,6 @@ version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
  "letur-project",
- "md2pdf-core",
  "serde_json",
  "wasm-bindgen",
 ]

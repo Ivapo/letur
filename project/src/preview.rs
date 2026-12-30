@@ -27,6 +27,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::document;
+use crate::engine::Engine;
 use crate::files::Files;
 use crate::remote::{self, Web};
 
@@ -322,6 +323,8 @@ pub struct Compile {
     /// Which landing of each of those this compile read, for
     /// [`Preview::absorb`] to promote exactly those and no newer one.
     read: Vec<(String, u64)>,
+    /// The converter this compile asks, the [`Preview`]'s own.
+    engine: Engine,
 }
 
 impl Compile {
@@ -334,7 +337,14 @@ impl Compile {
     /// is untimed: the host measures it and hands [`Preview::absorb`] the
     /// duration.
     pub fn render(&self, files: &impl Files) -> Result<document::Render, String> {
-        document::render_project(files, &self.main, &self.edited, &self.buffer, &self.fetched)
+        document::render_project(
+            self.engine,
+            files,
+            &self.main,
+            &self.edited,
+            &self.buffer,
+            &self.fetched,
+        )
     }
 }
 
@@ -486,6 +496,10 @@ pub struct Preview<F> {
     on_claim: Option<OnClaim>,
     /// How the host times a compile this struct runs itself.
     timer: Timer,
+    /// The door to the converter, and what guards it: every compile planned here
+    /// asks through this one, and so does the open that picks a main. The host's,
+    /// like the timer, and it survives an open with it. `mpdf-003` Phase 34.
+    engine: Engine,
 }
 
 impl<F> Default for Preview<F> {
@@ -515,6 +529,7 @@ impl<F> Default for Preview<F> {
             web: Web::default(),
             on_claim: None,
             timer: untimed,
+            engine: Engine::default(),
         }
     }
 }
@@ -629,6 +644,18 @@ impl<F: Files> Preview<F> {
     /// The same, for the host's fetch worker to move a URL along.
     pub fn web_mut(&mut self) -> &mut Web {
         &mut self.web
+    }
+
+    /// The converter this preview asks, for the host to find a root and a main
+    /// through the same one before it opens them.
+    pub fn engine(&self) -> Engine {
+        self.engine
+    }
+
+    /// Ask another converter from the next plan on. A compile already planned
+    /// keeps the one it was planned with.
+    pub fn set_engine(&mut self, engine: Engine) {
+        self.engine = engine;
     }
 
     /// Replace the refresh of the panel's stored half: the host saw the tree
@@ -792,13 +819,13 @@ impl<F: Files> Preview<F> {
     /// *before* the load compiles: that compile's absorb claims and its plan
     /// reads against them, so installing them after would let the previous
     /// project's consent decide the first page of this one. `mpdf-003` Phase 25.
-    /// The timer is the host's and survives with them.
+    /// The timer and the engine are the host's and survive with them.
     pub fn open(&mut self, files: F, main: String, edited: String, allowed: BTreeSet<String>) {
         let started = self.started;
         let mut web = std::mem::take(&mut self.web);
         web.install(allowed);
         let on_claim = self.on_claim.take();
-        let timer = self.timer;
+        let (timer, engine) = (self.timer, self.engine);
         let tree = document::files_under(&files);
         *self = Preview {
             files: Some(files),
@@ -810,6 +837,7 @@ impl<F: Files> Preview<F> {
             web,
             on_claim,
             timer,
+            engine,
             ..Preview::default()
         };
     }
@@ -1162,6 +1190,7 @@ impl<F: Files> Preview<F> {
             serial: self.started,
             fetched,
             read,
+            engine: self.engine,
         })
     }
 
@@ -1265,7 +1294,11 @@ impl<F: Files> Preview<F> {
         // Taken whether or not the compile succeeded, as the asset list above
         // is and for the same reason: it is read off the text rather than the
         // page, so a document that will not compile still names its sections.
-        self.sections = render.sections;
+        // `None` is a converter that crashed before it could say, and the list
+        // stands: an empty one would take the missing sections off the panel.
+        if let Some(sections) = render.sections {
+            self.sections = sections;
+        }
 
         match render.pdf {
             Ok(pdf) => {
@@ -1465,6 +1498,7 @@ impl<F: Files> Preview<F> {
 #[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests {
     use super::*;
+    use crate::engine::{Answer, Ask, CRASHED, in_process};
     use crate::files::MemFiles;
 
     /// `ltr-001` Phase 1's own cases: the rules the web session will rely on,
@@ -1755,5 +1789,122 @@ mod tests {
     #[test]
     fn nothing_open_is_clean() {
         assert_eq!(Preview::<MemFiles>::default().autosave(), Autosave::Clean);
+    }
+
+    // -----------------------------------------------------------------------
+    // A crash in the converter. `mpdf-003` Phase 34, cases (e) and (f).
+    // -----------------------------------------------------------------------
+
+    /// Crashes when it is asked for sections, and on nothing else.
+    fn unnamed(ask: &Ask<'_>) -> Answer {
+        match ask {
+            Ask::Sections { .. } => panic!("a fault put here on purpose"),
+            _ => in_process(ask),
+        }
+    }
+
+    fn crashes(_: &Ask<'_>) -> Answer {
+        panic!("a fault put here on purpose")
+    }
+
+    /// A master naming one section the project holds and one it does not.
+    fn a_book_missing_a_section() -> MemFiles {
+        MemFiles::new([
+            (
+                "book.md".to_string(),
+                b"# Book\n\n[](sections/one.md)\n\n[](sections/gone.md)\n".to_vec(),
+            ),
+            ("sections/one.md".to_string(), b"# One\n".to_vec()),
+        ])
+    }
+
+    fn open_the_book(engine: Engine) -> Preview<MemFiles> {
+        let mut preview = Preview::default();
+        preview.set_engine(engine);
+        let book = "book.md".to_string();
+        preview.open(a_book_missing_a_section(), book.clone(), book, BTreeSet::new());
+        preview.load();
+        preview
+    }
+
+    fn missing(preview: &Preview<MemFiles>) -> Vec<String> {
+        let rows = preview.status().entries;
+        rows.into_iter().filter(|row| row.missing).map(|row| row.path).collect()
+    }
+
+    /// Case (e). **A crash while the sections are being named is not a document
+    /// that names none.** Read as an empty list it would refuse the page for a
+    /// section that is there, in `core`'s own words, and take the missing
+    /// section's row off the panel.
+    #[test]
+    fn a_crash_naming_sections_keeps_the_panel() {
+        let whole = opened();
+        let rendered = document::render_project(
+            Engine::new(unnamed),
+            whole.files().unwrap(),
+            "book.md",
+            "book.md",
+            whole.text(),
+            &remote::Fetched::new(),
+        )
+        .expect("the master would not read");
+        assert_eq!(rendered.pdf, Err(CRASHED.to_string()));
+        assert_eq!(rendered.sections, None, "a crash named the sections");
+
+        // With an earlier list, the panel keeps it.
+        let mut preview = open_the_book(Engine::default());
+        assert_eq!(missing(&preview), ["sections/gone.md"]);
+        preview.set_engine(Engine::new(unnamed));
+        preview.compile();
+        assert_eq!(preview.error(), Some(CRASHED));
+        assert_eq!(missing(&preview), ["sections/gone.md"], "the crash took the row");
+
+        // With none, it is the files on the disk and nothing marked, until a
+        // compile answers.
+        let mut preview = open_the_book(Engine::new(unnamed));
+        assert_eq!(preview.error(), Some(CRASHED), "the open dropped the engine");
+        let rows: Vec<_> = preview.status().entries.into_iter().map(|row| row.path).collect();
+        assert_eq!(rows, ["book.md", "sections/one.md"]);
+        assert_eq!(missing(&preview), Vec::<String>::new());
+        preview.set_engine(Engine::default());
+        preview.compile();
+        assert_eq!(missing(&preview), ["sections/gone.md"]);
+    }
+
+    /// Case (f). **A crash lands in its own order**: it needs no rule of its own
+    /// beside the serial.
+    ///
+    /// Both plans hold one buffer and only the converter differs, so
+    /// [`Preview::current`] answers yes to both and the serial is what drops the
+    /// older.
+    #[test]
+    fn a_crash_lands_in_its_own_order() {
+        for crash_first in [true, false] {
+            let mut preview = opened();
+            let page = preview.pdf().unwrap().to_vec();
+            let revision = preview.revision();
+
+            let mut plan = |crash: bool| {
+                preview.set_engine(if crash { Engine::new(crashes) } else { Engine::default() });
+                let plan = preview.plan().unwrap();
+                let outcome = plan.render(preview.files().unwrap());
+                (plan, outcome)
+            };
+            let older = plan(crash_first);
+            let newer = plan(!crash_first);
+            assert!(preview.current(&older.0) && preview.current(&newer.0));
+
+            preview.absorb(&newer.0, newer.1, Duration::ZERO);
+            preview.absorb(&older.0, older.1, Duration::ZERO);
+
+            assert_eq!(preview.pdf(), Some(page.as_slice()));
+            if crash_first {
+                assert_eq!((preview.state(), preview.error()), (State::Current, None));
+                assert_eq!(preview.revision(), revision + 1, "the good page never landed");
+            } else {
+                assert_eq!((preview.state(), preview.error()), (State::Stale, Some(CRASHED)));
+                assert_eq!(preview.revision(), revision, "the older page landed over the crash");
+            }
+        }
     }
 }

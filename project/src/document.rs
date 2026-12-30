@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use md2pdf_core::Asset;
 use serde::Serialize;
 
+use crate::engine::{Engine, Failed};
 use crate::files::Files;
 use crate::remote::Fetched;
 
@@ -40,8 +41,8 @@ pub struct Render {
     ///
     /// **The sections go in first and unconditionally**, and that is the one
     /// thing this list could not be built without.
-    /// `md2pdf_core::section_paths` reads the master's own text and cannot
-    /// fail, where the other two answer about the assembled document and now
+    /// `Engine::section_paths` reads the master's own text and is never
+    /// refused, where the other two answer about the assembled document and now
     /// fail with `MissingSection` for a section that does not exist yet — and
     /// `crate::preview::Preview::compile` replaces this list only when it is
     /// `Some`. A list built the way it was built before this phase would stay
@@ -61,7 +62,8 @@ pub struct Render {
     ///   figures through a window in which nothing compiles anyway.
     /// - `None` when neither answers and no section is named. The caller keeps
     ///   the list it already had, which is what stops a transient
-    ///   out-of-dialect edit from dropping the images the app knows about.
+    ///   out-of-dialect edit from dropping the images the app knows about. A
+    ///   converter that crashed on the text is this case too.
     ///
     /// Either `Some` arrives even when the compile failed, because emission
     /// reads the text and not the disk: a document whose figures are all
@@ -77,9 +79,15 @@ pub struct Render {
     /// keep the one it has, which is not a thing a panel can draw.
     ///
     /// Empty for a document that names no section, and empty while the marker
-    /// naming them is mid-edit: `md2pdf_core::section_paths` reads the text, so
+    /// naming them is mid-edit: `Engine::section_paths` reads the text, so
     /// this says what the buffer names now and not what is on the disk.
-    pub sections: Vec<String>,
+    ///
+    /// **`None` exactly when the converter crashed on that question**, which is
+    /// the one way it has to fail, and then the caller keeps the list it had.
+    /// Nobody was told what the text names, and an empty list would say it names
+    /// nothing and take the missing sections' rows off the panel. `mpdf-003`
+    /// Phase 34.
+    pub sections: Option<Vec<String>>,
 
     /// The bytes, or the sentence the terminal would print.
     pub pdf: Result<Vec<u8>, String>,
@@ -174,6 +182,9 @@ impl Pane<'_> {
 /// the file beside it need never have held that text. `md2pdf_core::md_to_pdf`
 /// already took a `&str`, so `core` gained nothing for this.
 ///
+/// **Every question goes through the [`Engine`]**, so a converter that crashes
+/// on this text answers a [`Failed`] and reaches the page as any refusal does.
+///
 /// Every failure arrives as the sentence the CLI prints after its `error: `
 /// prefix, and the two classes are not the same type. A construct outside the
 /// dialect is a `md2pdf_core::Error` and reaches the page through its
@@ -198,6 +209,7 @@ impl Pane<'_> {
 /// failed fetch is refused in the CLI's sentence, and a URL with neither is left
 /// for `core` to refuse, as it was before anything was fetched.
 pub fn render_with(
+    engine: Engine,
     directory: &Path,
     markdown: &str,
     pane: Pane<'_>,
@@ -209,11 +221,13 @@ pub fn render_with(
     // shopping list can be asked anything before they are read. The names are
     // taken separately from the bytes because the list below needs them whether
     // or not the files are there yet.
-    let named: Vec<String> = md2pdf_core::section_paths(markdown)
-        .map(|sections| sections.into_iter().map(|section| section.path).collect())
-        .unwrap_or_default();
+    let answered: Option<Vec<String>> = engine
+        .section_paths(markdown)
+        .ok()
+        .map(|sections| sections.into_iter().map(|section| section.path).collect());
+    let named: &[String] = answered.as_deref().unwrap_or_default();
 
-    let sections = read_sections_with(markdown, directory, &mut read);
+    let sections = read_sections_with(engine, markdown, directory, &mut read);
     let supplied: &[Asset] = match &sections {
         Ok(sections) => sections.as_slice(),
         Err(_) => &[],
@@ -226,7 +240,7 @@ pub fn render_with(
     // `cli/src/main.rs:read_assets` orders them — and the sections go in front
     // of both whatever they answer. [`Render::assets`] argues the three
     // branches.
-    let images = md2pdf_core::image_paths(markdown, supplied).ok();
+    let images = engine.image_paths(markdown, supplied).ok();
     let urls: Option<Vec<String>> = images.as_ref().map(|images| {
         let mut urls: Vec<String> = Vec::new();
         for image in images.iter().filter(|image| image.is_url()) {
@@ -242,7 +256,8 @@ pub fn render_with(
                 .iter()
                 .cloned()
                 .chain(
-                    md2pdf_core::bibliography_path(markdown, supplied)
+                    engine
+                        .bibliography_path(markdown, supplied)
                         .ok()
                         .flatten()
                         .map(|named| named.path),
@@ -256,7 +271,7 @@ pub fn render_with(
                 )
                 .collect()
         })
-        .or_else(|| (!named.is_empty()).then(|| named.clone()));
+        .or_else(|| (!named.is_empty()).then(|| named.to_vec()));
 
     // **The refused URL is read here, off the two places a refusal about a URL
     // can come from, and before either becomes a sentence.** Every other
@@ -264,17 +279,17 @@ pub fn render_with(
     let mut refused: Option<String> = None;
     let rendered = sections
         .and_then(|sections| {
-            read_assets_with(markdown, sections, directory, fetched, read).map_err(|unread| {
-                refused = unread.url;
-                unread.message
-            })
+            read_assets_with(engine, markdown, sections, directory, fetched, read).map_err(
+                |unread| {
+                    refused = unread.url;
+                    unread.message
+                },
+            )
         })
         .and_then(|supplied| {
-            md2pdf_core::md_to_pdf_with_anchors(markdown, &supplied).map_err(|e| {
-                if let md2pdf_core::Error::UnfetchedImage { url, .. } = &e {
-                    refused = Some(url.clone());
-                }
-                e.to_string()
+            engine.pdf(markdown, &supplied).map_err(|failed| {
+                refused = failed.url;
+                failed.message
             })
         });
 
@@ -302,7 +317,7 @@ pub fn render_with(
 
     Render {
         assets,
-        sections: named,
+        sections: answered,
         pdf,
         anchors,
         urls,
@@ -329,6 +344,7 @@ pub fn render_with(
 /// `std::io::Error` `read_to_string` would have raised, so a main that will not
 /// read reads the same in the window whichever path reached it.
 pub fn render_project(
+    engine: Engine,
     files: &impl Files,
     main: &str,
     edited: &str,
@@ -365,7 +381,14 @@ pub fn render_project(
         }
     };
 
-    Ok(render_with(directory(&main_at), &markdown, pane, fetched, read))
+    Ok(render_with(
+        engine,
+        directory(&main_at),
+        &markdown,
+        pane,
+        fetched,
+        read,
+    ))
 }
 
 /// Read a document's text, in the words the terminal uses for a file it cannot
@@ -583,11 +606,14 @@ pub fn merge(found: Vec<Entry>, named: &[String]) -> Vec<Entry> {
 /// Every `.md` **directly in** `root` that names a section, in the panel's order.
 ///
 /// **Discovery is total, so the common case needs no configuration.**
-/// `md2pdf_core::section_paths` reads the master's own text and its body cannot
-/// fail — it returns `Result` for signature symmetry with the two walks beside
-/// it and constructs `Ok` unconditionally — so *"a `.md` here whose text names
-/// section markers"* is a decidable test over every markdown file in one
-/// directory.
+/// [`Engine::section_paths`] reads the master's own text and is never refused,
+/// so *"a `.md` here whose text names section markers"* is a decidable test over
+/// every markdown file in one directory.
+///
+/// **A file the converter crashes on is passed over**, as one that will not
+/// read is: nobody can say whether it names a section, and counting it as a
+/// master would open a broken file for an author who picked the good one beside
+/// it. [`discover_main`] has the one exception. `mpdf-003` Phase 34.
 ///
 /// **It does not recurse, and the reason is a property rather than a
 /// preference.** A master cannot name a section above itself:
@@ -604,7 +630,7 @@ pub fn merge(found: Vec<Entry>, named: &[String]) -> Vec<Entry> {
 /// found `showcase/showcase.md`, called it the one master, and compiled it for
 /// an author who had opened `article.md`. A `.md` in a subdirectory that names
 /// sections is another project's master, not this root's.
-pub fn masters(files: &impl Files) -> Vec<String> {
+pub fn masters(engine: Engine, files: &impl Files) -> Vec<String> {
     files
         .list()
         .into_iter()
@@ -613,7 +639,7 @@ pub fn masters(files: &impl Files) -> Vec<String> {
         .filter(|path| {
             read_document(files, path)
                 .ok()
-                .and_then(|text| md2pdf_core::section_paths(&text).ok())
+                .and_then(|text| engine.section_paths(&text).ok())
                 .is_some_and(|sections| !sections.is_empty())
         })
         .collect()
@@ -634,11 +660,40 @@ pub fn masters(files: &impl Files) -> Vec<String> {
 /// claim about which is right — it is a claim that the same folder opens the
 /// same way twice, which a set iteration order would not be.
 ///
+/// **And one exception, before any of the three: the file the author opened,
+/// when the converter crashes on it.** It is the main when it is a `.md`
+/// directly in the root and no master that answers names it as a section.
+/// [`masters`] cannot count it, so without this, opening it beside a sound
+/// master would put that master's text in the pane and say nothing. Whether it
+/// was a master nobody can know, so a loose note that crashes opens as itself
+/// too: the author gets the file they asked for, and the sentence. **A section
+/// that crashes opens what a sound section opens**, wherever it sits, and its
+/// master is what says the sentence. `mpdf-003` Phase 34.
+///
 /// `here` is the opened file spelled root-relatively, which is the host's to
 /// make: the desktop resolves a path a dialog handed it, and a browser project
 /// names its own files.
-pub fn discover_main(files: &impl Files, here: &str) -> String {
-    let mut masters = masters(files);
+pub fn discover_main(engine: Engine, files: &impl Files, here: &str) -> String {
+    let mut masters = masters(engine, files);
+
+    let crashes = !here.contains('/')
+        && kind_of(here) == Some(Kind::Markdown)
+        && read_document(files, here)
+            .is_ok_and(|text| engine.section_paths(&text).is_err_and(|failed| failed.crashed));
+    let names_it = |master: &String| {
+        read_document(files, master)
+            .ok()
+            .and_then(|text| engine.section_paths(&text).ok())
+            .is_some_and(|sections| {
+                sections
+                    .iter()
+                    .any(|section| beside(master, &section.path) == here)
+            })
+    };
+    if crashes && !masters.iter().any(names_it) {
+        return here.to_string();
+    }
+
     match masters.len() {
         0 => here.to_string(),
         1 => masters.remove(0),
@@ -826,14 +881,15 @@ pub fn remove_file(files: &mut impl Files, path: &str) -> Result<(), String> {
 /// directory in any of the three: that would hand the OS `dir/https://…` and the
 /// author an OS error about a file that was never meant to exist.
 fn read_assets_with(
+    engine: Engine,
     markdown: &str,
     sections: Vec<Asset>,
     directory: &Path,
     fetched: &Fetched,
     mut read: impl FnMut(&Path) -> std::io::Result<Vec<u8>>,
 ) -> Result<Vec<Asset>, Unread> {
-    let images = md2pdf_core::image_paths(markdown, &sections).map_err(Unread::from)?;
-    let bibliography = md2pdf_core::bibliography_path(markdown, &sections).map_err(Unread::from)?;
+    let images = engine.image_paths(markdown, &sections).map_err(Unread::from)?;
+    let bibliography = engine.bibliography_path(markdown, &sections).map_err(Unread::from)?;
 
     let mut seen: HashSet<String> = sections.iter().map(|s| s.path.clone()).collect();
     let mut assets = sections;
@@ -910,9 +966,12 @@ impl From<String> for Unread {
     }
 }
 
-impl From<md2pdf_core::Error> for Unread {
-    fn from(error: md2pdf_core::Error) -> Self {
-        Self::from(error.to_string())
+impl From<Failed> for Unread {
+    fn from(failed: Failed) -> Self {
+        Self {
+            message: failed.message,
+            url: failed.url,
+        }
     }
 }
 
@@ -931,11 +990,12 @@ impl From<md2pdf_core::Error> for Unread {
 /// sentence the image and the bibliography already print, and the third this
 /// app owes the terminal.
 fn read_sections_with(
+    engine: Engine,
     markdown: &str,
     directory: &Path,
     mut read: impl FnMut(&Path) -> std::io::Result<Vec<u8>>,
 ) -> Result<Vec<Asset>, String> {
-    let named = md2pdf_core::section_paths(markdown).map_err(|e| e.to_string())?;
+    let named = engine.section_paths(markdown).map_err(|failed| failed.message)?;
 
     let mut sections = Vec::with_capacity(named.len());
     for section in named {
@@ -966,12 +1026,18 @@ mod tests {
     use crate::files::MemFiles;
     use std::path::PathBuf;
 
+    /// The converter that ships. Every case here asks it but the ones that name
+    /// another.
+    fn real() -> Engine {
+        Engine::default()
+    }
+
     /// [`render_with`] with the disk supplying every file and the pane holding
     /// the master, which is what every test below but the project's own means.
     fn render(directory: &Path, markdown: &str) -> Render {
         // The closure is not noise: `std::fs::read` names one lifetime where
         // the parameter asks for any, so passing it directly does not compile.
-        render_with(directory, markdown, Pane::Master, &Fetched::new(), |file| {
+        render_with(real(), directory, markdown, Pane::Master, &Fetched::new(), |file| {
             std::fs::read(file)
         })
     }
@@ -1038,7 +1104,7 @@ mod tests {
 
         let markdown = std::fs::read_to_string(fixture("figure.md")).unwrap();
         let assets =
-            read_assets_with(&markdown, Vec::new(), &dir, &Fetched::new(), |file| std::fs::read(file)).unwrap();
+            read_assets_with(real(), &markdown, Vec::new(), &dir, &Fetched::new(), |file| std::fs::read(file)).unwrap();
 
         let paths: Vec<&str> = assets.iter().map(|a| a.path.as_str()).collect();
         assert_eq!(paths, ["dot.png", "figures/mark.svg"]);
@@ -1051,7 +1117,7 @@ mod tests {
     #[test]
     fn a_missing_image_names_the_path_the_line_and_the_reason() {
         let markdown = std::fs::read_to_string(fixture("figure.md")).unwrap();
-        let error = read_assets_with(&markdown, Vec::new(), &fixture(""), &Fetched::new(), |file| {
+        let error = read_assets_with(real(), &markdown, Vec::new(), &fixture(""), &Fetched::new(), |file| {
             std::fs::read(file)
         })
         .unwrap_err()
@@ -1076,7 +1142,7 @@ mod tests {
         let markdown = "![the first](dot.png)\n\nText between them.\n\n![the second](dot.png)\n";
 
         let mut reads = Vec::new();
-        let assets = read_assets_with(markdown, Vec::new(), &dir, &Fetched::new(), |file| {
+        let assets = read_assets_with(real(), markdown, Vec::new(), &dir, &Fetched::new(), |file| {
             reads.push(file.to_path_buf());
             std::fs::read(file)
         })
@@ -1103,7 +1169,7 @@ mod tests {
         let markdown = "![here](dot.png)\n\n![there](https://example.com/figure.png)\n";
 
         let mut reads = Vec::new();
-        let render = render_with(&dir, markdown, Pane::Master, &Fetched::new(), |file| {
+        let render = render_with(real(), &dir, markdown, Pane::Master, &Fetched::new(), |file| {
             reads.push(file.to_path_buf());
             std::fs::read(file)
         });
@@ -1139,7 +1205,7 @@ mod tests {
         .into();
 
         let mut reads = Vec::new();
-        let assets = read_assets_with(&markdown, Vec::new(), &dir, &fetched, |file| {
+        let assets = read_assets_with(real(), &markdown, Vec::new(), &dir, &fetched, |file| {
             reads.push(file.to_path_buf());
             std::fs::read(file)
         })
@@ -1148,7 +1214,7 @@ mod tests {
         let paths: Vec<&str> = assets.iter().map(|a| a.path.as_str()).collect();
         assert_eq!(paths, ["dot.png", url], "one asset per name, the URL's its own");
 
-        let render = render_with(&dir, &markdown, Pane::Master, &fetched, |file| {
+        let render = render_with(real(), &dir, &markdown, Pane::Master, &fetched, |file| {
             std::fs::read(file)
         });
         assert!(render.pdf.is_ok(), "{:?}", render.pdf.err());
@@ -1165,7 +1231,7 @@ mod tests {
         let markdown = format!("# Title\n\n![gone]({url})\n");
         let fetched: Fetched = [(url.to_string(), Err("403 Forbidden".to_string()))].into();
 
-        let unread = read_assets_with(&markdown, Vec::new(), &dir, &fetched, |file| {
+        let unread = read_assets_with(real(), &markdown, Vec::new(), &dir, &fetched, |file| {
             std::fs::read(file)
         })
         .unwrap_err();
@@ -1175,7 +1241,7 @@ mod tests {
         );
         assert_eq!(unread.url.as_deref(), Some(url));
 
-        let render = render_with(&dir, &markdown, Pane::Master, &fetched, |file| {
+        let render = render_with(real(), &dir, &markdown, Pane::Master, &fetched, |file| {
             std::fs::read(file)
         });
         assert_eq!(render.pdf, Err(unread.message));
@@ -1191,18 +1257,18 @@ mod tests {
         let url = "https://images.example/figure.png";
         let markdown = format!("# Title\n\n![there]({url})\n");
 
-        let unfetched = render_with(&dir, &markdown, Pane::Master, &Fetched::new(), |file| {
+        let unfetched = render_with(real(), &dir, &markdown, Pane::Master, &Fetched::new(), |file| {
             std::fs::read(file)
         });
         assert_eq!(unfetched.refused.as_deref(), Some(url), "core's refusal");
 
         let failed: Fetched = [(url.to_string(), Err("503 Service Unavailable".to_string()))].into();
-        let refused = render_with(&dir, &markdown, Pane::Master, &failed, |file| {
+        let refused = render_with(real(), &dir, &markdown, Pane::Master, &failed, |file| {
             std::fs::read(file)
         });
         assert_eq!(refused.refused.as_deref(), Some(url), "a failed fetch");
 
-        let missing = render_with(&dir, "![here](absent.png)\n", Pane::Master, &Fetched::new(), |file| {
+        let missing = render_with(real(), &dir, "![here](absent.png)\n", Pane::Master, &Fetched::new(), |file| {
             std::fs::read(file)
         });
         assert!(missing.pdf.is_err());
@@ -1212,16 +1278,16 @@ mod tests {
         // there is no list of URLs, and the sections are still named.
         let master = std::fs::read_to_string(fixture("multi_file.md")).unwrap();
         let empty = scratch_dir("url-section-absent");
-        let sectioned = render_with(&empty, &master, Pane::Master, &Fetched::new(), |file| {
+        let sectioned = render_with(real(), &empty, &master, Pane::Master, &Fetched::new(), |file| {
             std::fs::read(file)
         });
         assert_eq!(sectioned.urls, None);
         assert_eq!(sectioned.refused, None);
         assert_eq!(
             sectioned.assets.as_deref(),
-            Some(sectioned.sections.as_slice())
+            sectioned.sections.as_deref()
         );
-        assert!(!sectioned.sections.is_empty());
+        assert!(!sectioned.sections.unwrap().is_empty());
     }
 
     /// A `mermaid` fence draws on the page, which is `md2pdf-core` 0.2's
@@ -1251,7 +1317,7 @@ mod tests {
 
         let markdown = std::fs::read_to_string(fixture("citations.md")).unwrap();
         let mut reads = Vec::new();
-        let assets = read_assets_with(&markdown, Vec::new(), &dir, &Fetched::new(), |file| {
+        let assets = read_assets_with(real(), &markdown, Vec::new(), &dir, &Fetched::new(), |file| {
             reads.push(file.to_path_buf());
             std::fs::read(file)
         })
@@ -1276,7 +1342,7 @@ mod tests {
 
         let markdown = std::fs::read_to_string(fixture("citations.md")).unwrap();
         let error =
-            read_assets_with(&markdown, Vec::new(), &dir, &Fetched::new(), |file| std::fs::read(file)).unwrap_err().message;
+            read_assets_with(real(), &markdown, Vec::new(), &dir, &Fetched::new(), |file| std::fs::read(file)).unwrap_err().message;
 
         assert!(error.contains("refs.yml"), "{error}");
         assert!(error.contains("for the bibliography"), "{error}");
@@ -1323,7 +1389,7 @@ mod tests {
     fn a_missing_section_names_the_path_the_line_and_the_reason() {
         let dir = scratch_dir("section-absent");
         let markdown = std::fs::read_to_string(fixture("multi_file.md")).unwrap();
-        let error = read_sections_with(&markdown, &dir, |file| std::fs::read(file)).unwrap_err();
+        let error = read_sections_with(real(), &markdown, &dir, |file| std::fs::read(file)).unwrap_err();
 
         assert!(error.contains("sections/introduction.md"), "{error}");
         assert!(error.contains("for the section"), "{error}");
@@ -1347,7 +1413,7 @@ mod tests {
         let markdown = std::fs::read_to_string(fixture("multi_file.md")).unwrap();
 
         let mut reads = Vec::new();
-        let rendered = render_with(&dir, &markdown, Pane::Master, &Fetched::new(), |file: &Path| {
+        let rendered = render_with(real(), &dir, &markdown, Pane::Master, &Fetched::new(), |file: &Path| {
             reads.push(file.to_path_buf());
             std::fs::read(file)
         });
@@ -1393,7 +1459,7 @@ mod tests {
 
         assert!(rendered.pdf.is_ok(), "{:?}", rendered.pdf.as_ref().err());
         assert_eq!(
-            rendered.sections,
+            rendered.sections.unwrap(),
             [
                 "sections/introduction.md",
                 "sections/method.md",
@@ -1419,7 +1485,7 @@ mod tests {
 
         assert!(rendered.pdf.is_err(), "no section is on disk here");
         assert_eq!(
-            rendered.sections,
+            rendered.sections.unwrap(),
             [
                 "sections/introduction.md",
                 "sections/method.md",
@@ -1430,7 +1496,7 @@ mod tests {
 
     /// A document that names no section names none, and that is an answer.
     ///
-    /// `section_paths` cannot fail — its `Result` is symmetry with the two
+    /// `section_paths` is never refused — its `Result` is symmetry with the two
     /// shopping lists, not a channel that carries anything — so an empty list
     /// is never a failure to answer and the panel is right to draw nothing.
     /// [`a_single_file_document_keeps_its_anchors_and_its_bytes`] asserts the
@@ -1444,7 +1510,7 @@ mod tests {
         let rendered = render(&fixture(""), &markdown);
 
         assert!(rendered.pdf.is_ok(), "{:?}", rendered.pdf.as_ref().err());
-        assert!(rendered.sections.is_empty());
+        assert!(rendered.sections.unwrap().is_empty());
     }
 
     /// Only the headings written in the file the pane holds become anchors.
@@ -1507,9 +1573,9 @@ mod tests {
     /// Clause 2. Discovery is the `.md` files whose text names sections.
     #[test]
     fn discovery_is_every_markdown_that_names_a_section() {
-        assert_eq!(masters(&loaded(&fixture("panel"))), ["book.md"]);
-        assert_eq!(masters(&loaded(&fixture("panel/loose"))), Vec::<String>::new());
-        assert_eq!(masters(&loaded(&fixture("panel-pair"))), ["alpha.md", "beta.md"]);
+        assert_eq!(masters(real(), &loaded(&fixture("panel"))), ["book.md"]);
+        assert_eq!(masters(real(), &loaded(&fixture("panel/loose"))), Vec::<String>::new());
+        assert_eq!(masters(real(), &loaded(&fixture("panel-pair"))), ["alpha.md", "beta.md"]);
     }
 
     /// **A master in a subdirectory belongs to another project, not this root.**
@@ -1542,21 +1608,21 @@ mod tests {
             "the tree this case is about has moved"
         );
         assert_eq!(
-            masters(&loaded(&samples)),
+            masters(real(), &loaded(&samples)),
             Vec::<String>::new(),
             "a project one directory down was taken for this root's own"
         );
         assert_eq!(
-            discover_main(&loaded(&samples), "article.md"),
+            discover_main(real(), &loaded(&samples), "article.md"),
             "article.md",
             "opening a single-file document compiled somebody else's master"
         );
 
         // And the showcase, opened as itself, still finds its own.
         let showcase = samples.join("showcase");
-        assert_eq!(masters(&loaded(&showcase)), ["showcase.md"]);
+        assert_eq!(masters(real(), &loaded(&showcase)), ["showcase.md"]);
         assert_eq!(
-            discover_main(&loaded(&showcase), "sections/text.md"),
+            discover_main(real(), &loaded(&showcase), "sections/text.md"),
             "showcase.md"
         );
     }
@@ -1594,9 +1660,9 @@ mod tests {
         let markdown = std::fs::read_to_string(&document).unwrap();
 
         let sections =
-            read_sections_with(&markdown, &showcase, |file| std::fs::read(file)).unwrap();
+            read_sections_with(real(), &markdown, &showcase, |file| std::fs::read(file)).unwrap();
         let assets =
-            read_assets_with(&markdown, sections, &showcase, &Fetched::new(), |file| std::fs::read(file)).unwrap();
+            read_assets_with(real(), &markdown, sections, &showcase, &Fetched::new(), |file| std::fs::read(file)).unwrap();
         let pdf = md2pdf_core::md_to_pdf(&markdown, &assets).unwrap();
 
         let out = std::env::temp_dir().join("letur-mpdf-011-phase1-showcase.pdf");
@@ -1613,21 +1679,21 @@ mod tests {
 
         // One master: whatever the author opened, the master compiles.
         assert_eq!(
-            discover_main(&loaded(&panel), "sections/text.md"),
+            discover_main(real(), &loaded(&panel), "sections/text.md"),
             "book.md"
         );
-        assert_eq!(discover_main(&loaded(&panel), "book.md"), "book.md");
+        assert_eq!(discover_main(real(), &loaded(&panel), "book.md"), "book.md");
 
         // None: the file the author opened, which is every single-file document
         // and is this app's behaviour before the panel existed.
         let loose = panel.join("loose");
-        assert_eq!(discover_main(&loaded(&loose), "orphan.md"), "orphan.md");
+        assert_eq!(discover_main(real(), &loaded(&loose), "orphan.md"), "orphan.md");
 
         // Several: the opened file when it is one of them, else the byte-wise
         // first — a claim that the same folder opens the same way twice, not a
         // claim about which is right.
-        assert_eq!(discover_main(&loaded(&pair), "note.md"), "alpha.md");
-        assert_eq!(discover_main(&loaded(&pair), "beta.md"), "beta.md");
+        assert_eq!(discover_main(real(), &loaded(&pair), "note.md"), "alpha.md");
+        assert_eq!(discover_main(real(), &loaded(&pair), "beta.md"), "beta.md");
     }
 
     /// The path arithmetic the panel's union needs: a master that does not sit
@@ -1687,7 +1753,7 @@ mod tests {
 
         let markdown = "# A preface of the master's own\n\nText.\n\n[](sections/one.md)\n";
         let lines = |pane| {
-            render_with(&dir, markdown, pane, &Fetched::new(), |file: &Path| std::fs::read(file))
+            render_with(real(), &dir, markdown, pane, &Fetched::new(), |file: &Path| std::fs::read(file))
                 .anchors
                 .into_iter()
                 .map(|anchor| anchor.line)
@@ -1723,12 +1789,12 @@ mod tests {
         ]);
 
         let buffer = "# In the pane\n\nText nobody has saved.\n";
-        let unsaved = render_project(&files, "book.md", "sections/one.md", buffer, &Fetched::new())
+        let unsaved = render_project(real(), &files, "book.md", "sections/one.md", buffer, &Fetched::new())
             .expect("the master would not read");
 
         files.write("sections/one.md", buffer.as_bytes()).unwrap();
         let master = read_document(&files, "book.md").unwrap();
-        let saved = render_project(&files, "book.md", "book.md", &master, &Fetched::new())
+        let saved = render_project(real(), &files, "book.md", "book.md", &master, &Fetched::new())
             .expect("the master would not read");
 
         assert_eq!(
@@ -1759,17 +1825,17 @@ mod tests {
         ]);
 
         assert_eq!(
-            render_project(&files, "nothing.md", "held.md", "# Held\n", &Fetched::new()).err(),
+            render_project(real(), &files, "nothing.md", "held.md", "# Held\n", &Fetched::new()).err(),
             read_document(&files, "nothing.md").err()
         );
         assert_eq!(
-            render_project(&files, "binary.md", "held.md", "# Held\n", &Fetched::new()).err(),
+            render_project(real(), &files, "binary.md", "held.md", "# Held\n", &Fetched::new()).err(),
             read_document(&files, "binary.md").err()
         );
 
         assert!(
             render_project(
-                &files,
+                real(), &files,
                 "nothing.md",
                 "nothing.md",
                 "# Text the disk never held\n",
@@ -1817,12 +1883,12 @@ mod tests {
             "the buffer matches the store, so this clause proves nothing"
         );
 
-        let unsaved = render_project(&files, "book.md", "refs.bib", &buffer, &Fetched::new())
+        let unsaved = render_project(real(), &files, "book.md", "refs.bib", &buffer, &Fetched::new())
             .expect("the master would not read");
 
         files.write("refs.bib", buffer.as_bytes()).unwrap();
         let master = read_document(&files, "book.md").unwrap();
-        let saved = render_project(&files, "book.md", "book.md", &master, &Fetched::new())
+        let saved = render_project(real(), &files, "book.md", "book.md", &master, &Fetched::new())
             .expect("the master would not read");
 
         assert_eq!(
@@ -1830,5 +1896,53 @@ mod tests {
             saved.pdf.expect("the saved compile failed"),
             "the pane's bibliography did not reach the citation pass"
         );
+    }
+
+    /// `mpdf-003` Phase 34's case (g): **which file is the main when one
+    /// crashes.**
+    ///
+    /// Over a [`MemFiles`], the store the browser runs this on, and it is the
+    /// only one that reaches the last row: the desktop's climb takes its root
+    /// from a master that names the opened file. The text is the one document
+    /// known to crash the question that names sections.
+    #[test]
+    fn a_crashing_file_and_the_main() {
+        const REFERENCE: &str = "- item\n- [note]:`\n      \n";
+        let crashing_master = format!("# A\n\n[](sections/s.md)\n\n{REFERENCE}");
+        let master = "# B\n\n[](sections/s.md)\n";
+        let beside_its_master = "# B\n\n[](s.md)\n";
+        let sound = "# S\n";
+
+        type Project<'a> = &'a [(&'a str, &'a str)];
+        let first: Project = &[("a.md", &crashing_master), ("b.md", master), ("sections/s.md", sound)];
+        let last: Project = &[("c.md", &crashing_master), ("b.md", master), ("sections/s.md", sound)];
+        let below: Project = &[("b.md", master), ("sections/s.md", REFERENCE)];
+        let beside: Project = &[("b.md", beside_its_master), ("s.md", REFERENCE)];
+        let unnamed: Project = &[("b.md", master), ("sections/s.md", sound), ("notes/loose.md", REFERENCE)];
+
+        let cases = [
+            ("the opened file crashes, and sorts first", first, "a.md", "a.md"),
+            ("its sound neighbour is opened", first, "b.md", "b.md"),
+            ("the neighbour's section is opened", first, "sections/s.md", "b.md"),
+            ("the opened file crashes, and sorts last", last, "c.md", "c.md"),
+            ("its sound neighbour is opened", last, "b.md", "b.md"),
+            ("the neighbour's section is opened", last, "sections/s.md", "b.md"),
+            ("a section in a folder below crashes", below, "sections/s.md", "b.md"),
+            ("a section beside its master crashes", beside, "s.md", "b.md"),
+            ("a file below that no master names crashes", unnamed, "notes/loose.md", "b.md"),
+        ];
+
+        let wrong: Vec<String> = cases
+            .into_iter()
+            .filter_map(|(case, project, opened, main)| {
+                let files = MemFiles::new(
+                    project.iter().map(|(path, text)| (path.to_string(), text.as_bytes().to_vec())),
+                );
+                let answered = discover_main(real(), &files, opened);
+                (answered != main)
+                    .then(|| format!("{case}: opening {opened} answered {answered}, not {main}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
