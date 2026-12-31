@@ -4,6 +4,7 @@ sources:
   - web/src/lib.rs
   - web/host/host.mjs
   - web/host/worker.mjs
+  - web/host/converter.mjs
   - web/assemble.sh
   - web/Cargo.toml
   - web/package.json
@@ -16,6 +17,7 @@ covers: >
   inserted into it, the session the worker holds and the one method per command
   it answers, the three conventions an answer crosses in, the virtual root and
   the staged open, the download token and the method that moves nothing, the
+  second instance that converts and what a crash in it costs, the
   host's surface and what it answers itself, the debounce and the flush, the
   events no loop sends, the chords the menu carried and the one it did not, the
   seed that opens an example and the landing page it reads, the site the
@@ -25,7 +27,7 @@ covers: >
   the manifest that guards them, the module's size, and the
   build and deploy that publish it
 max_lines: 220
-generated: 2026-12-30
+generated: 2026-12-31
 ---
 
 # Web app
@@ -103,10 +105,24 @@ Both cross as a `web/src/lib.rs:Download`, which `worker.mjs` flattens to
 ## The worker and the host
 
 **Everything that compiles runs in `web/host/worker.mjs`**, because a compile on the
-main thread is a frozen caret every 300 ms of typing. It instantiates the module once,
-answers `{id, value}` or `{id, error}`, and transfers byte buffers. **Messages are
-answered in arrival order** — every session call is synchronous behind one awaited
-promise — which the host relies on: an `edit` posted before a `compile` is taken first.
+main thread is a frozen caret every 300 ms of typing. It compiles the module once, from one
+download, and instantiates it twice; answers `{id, value}` or `{id, error}`; and transfers
+byte buffers. **Messages are answered in arrival order** — every session call is synchronous
+behind one awaited promise — which the host relies on: an `edit` posted before a `compile`
+is taken first.
+
+**The converter runs in the second instance, and a crash costs only that one** (`ltr-001`
+Phase 5). The module is built with `panic = "abort"`, so a panic, like a stack overflow, is a
+trap: it ends the instance it happens in. The session's never runs the engine: its `Engine`
+is `web/src/lib.rs:across`, which writes the question with `project/src/engine.rs:wire` and
+calls `converter.ask`, found on the worker's global object. `web/host/converter.mjs` puts it
+to an instance that holds no project, whose every import throws, through three plain C
+exports: `converter_room`, `converter_answer` and `converter_said`. **When anything throws,
+the instance is dropped first**, the panic's text goes to `console.error`, and the session
+reads a crash, `CRASHED` with `crashed` true: a compile error's path from there
+(`rules/desktop-compile.md`). The next question makes another. `memory.buffer` is read after
+each call, since a conversion grows the memory and detaches the old one. **A conversion that
+never ends still holds the worker.**
 
 **`web/host/host.mjs` is the surface**, and it answers what only a page can:
 
@@ -161,8 +177,6 @@ the graph: Typst breaks lines with `icu_segmenter`'s compiled data. `web/Cargo.t
 takes `letur-project` by path and `serde_json`, **and names no engine of its own**
 (`mpdf-003` Phase 34): `project/Cargo.toml` does, and a call from here past its door does
 not build. It keeps its empty `[workspace]`, so the root workspace's gates are unchanged.
-**The guard behind that door catches nothing here**: the module is built with
-`panic = "abort"`, so a document that crashes the converter still traps the worker.
 
 **`web/check.mjs` is `ltr-001` Phase 2's exit gate**, bun over the `playwright`
 `web/package.json` pins at `app/package.json`'s version, one engine per process
@@ -186,11 +200,14 @@ the default seed and title; the appearance surviving a reload; (o), in both colo
 schemes and with every `<details>` opened — three links live in the plain-HTML columns —
 every rendered text on the landing page at 4.5:1 against the first opaque
 background from it up, and the keyboard reaching every link with an outline at every
-stop — `Alt+Tab` in WebKit, whose macOS default skips links; and no uncaught page
-error, counted by listeners installed with `addInitScript`. **Its status reads are
-polled from Node**: `waitForFunction` takes an async predicate's promise for truthy and
-passes at once. **Run 2026-12-30: every clause passes in Chromium and in WebKit**, with
-`md2pdf` 0.5.0.
+stop — `Alt+Tab` in WebKit, whose macOS default skips links; no uncaught page error; and
+(p), `ltr-001` Phase 5's: two documents that crash the converter, a stack overflow and a
+throw of the check's own, typed, opened, set as main and in a section, each said, each put
+right, with nothing lost. It serves changed copies of `converter.mjs` by `route`, one of
+which **counts the instances made, the only thing that catches a trapped one kept in
+WebKit**, and names every case that failed. **Status reads are polled from Node**:
+`waitForFunction` takes an async predicate's promise for truthy and passes at once. **Run
+2026-12-30: all fifteen pass in Chromium and in WebKit**, with `md2pdf` 0.5.0.
 
 **`web/hero.mjs` captures the window the landing page shows** (`mpdf-006` Phase 6). It
 assembles and serves the site, opens `app/#example=caption-image` in Chromium at 1280 ×
@@ -203,23 +220,21 @@ window imported, its worker already set — at 3 canvas px per pt; crops to the 
 any blank stretch over 80pt (`rules/web-demo.md`), and writes `web/pages/NAME.png`, then
 `web/pages/pages.json`, name → the PDF's SHA-256, and prints the nine `width`/`height`
 pairs for the page. It dies on an example making more than one page. `--shots` writes the
-landing page's viewport at 1280 × 900 and 390 × 844, light and dark, and the whole page
-three ways — 1280 light and 390 light with every `<details>` closed, 1280 dark with
-every one open, each after scrolling every picture into view and waiting for it — so
-fourteen, into the ignored `_shots/`, one child process per engine, since a second
-launch in one process hangs, for an author to approve.
+landing page itself, fourteen pictures into the ignored `_shots/` for an author to approve,
+one child process per engine, since a second launch in one process hangs.
 
 ## The module, and what it costs
 
-`web/pkg/letur_web_bg.wasm` is **33,281,816 bytes** raw and **9,932,689** under
+`web/pkg/letur_web_bg.wasm` is **33,289,319 bytes** raw and **9,935,480** under
 `brotli -q 11`, measured 2026-12-30 with `md2pdf-core` 0.5.0 on rustc 1.97.1 and wasm-pack
 0.14.0. **It is a local build's figure and compares with a local build only**: the
 website's module comes from CI, and the two machines differ by more than a phase does.
-The session, `letur-project` and `serde_json` were +74,437 raw and +21,808 over the wire
-of it at `ltr-001` Phase 2.
 The release profile is `web/Cargo.toml`'s — size over speed. The record is the
-requirement, never a ceiling. **The price moved rather than grew**: the landing page no
-longer pays it; a visitor pays it when they choose to write.
+requirement, never a ceiling, and the landing page does not pay it.
+**The second instance is about 15 MB of memory and no measured time**: after the showcase's
+compiles the converter holds 142.7 MB and the session 15.1, where one instance held 142.9 in
+all. The second copy is the module's own data, mostly fonts. After a crash the converter
+starts small again, and the dropped instance is the browser's to collect.
 
 ## The build and the deploy
 

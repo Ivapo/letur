@@ -7,7 +7,7 @@ note: >
   a browser host over a project held in the browser's own storage, or, in Chromium, a
   folder on the reader's disk.
 status: accepted
-last_updated: 2026-12-30
+last_updated: 2026-12-31
 
 phases:
   - name: "Phase 1 — the rules the window answers through leave the desktop crate"
@@ -32,7 +32,7 @@ phases:
     by: null
   - name: "Phase 5 — the converter runs in an instance of its own, and a crash costs only that one"
     reviewed: 2026-12-30
-    shipped: null
+    shipped: 2026-12-31
     cut: null
     by: null
 
